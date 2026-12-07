@@ -205,6 +205,14 @@
 
 <script>
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbxNeh517FPMHlPy8b6w3kDVU9ygesSH0fDZqE_z-YpLU1g-ymra8nVa0Lr8i_NM2y-XLw/exec';
+// 2026-12-07 本人確認：GAS へ送るとき LINE の券（idToken・accessToken）を添える。値はどこにも表示・保存しない
+function liffAuth_() {
+  const f = {};
+  try { const t = liff.getIDToken(); if (t) f.idToken = t; } catch (e) {}
+  try { const a = liff.getAccessToken(); if (a) f.accessToken = a; } catch (e) {}
+  return f;
+}
+function gasBody_(obj) { return JSON.stringify(Object.assign({}, obj, liffAuth_())); }
 const LIFF_ID = '2010271028-0icXsJRZ';
 let userId = null;
 let remainingDays = 0;
@@ -214,7 +222,7 @@ async function loadBalance() {
     const res = await fetch(GAS_URL, {
       method:  'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body:    JSON.stringify({ type: 'get_my_balance', userId })
+      body:    gasBody_({ type: 'get_my_balance', userId })
     });
     const data = await res.json();
     if (!data.success) {
@@ -321,7 +329,7 @@ async function submitForm() {
     const res = await fetch(GAS_URL, {
       method:  'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body:    JSON.stringify({
+      body:    gasBody_({
         type: 'submit_leave',
         data: { userId, startDate, endDate, reason, halfType }
       })

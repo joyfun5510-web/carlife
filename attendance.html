@@ -240,6 +240,7 @@
         はじめての打刻です。<br>あなたのお名前を選んで登録してください。
       </div>
       <select id="regSelect" style="width:100%;padding:14px;border:1px solid #ccc;border-radius:10px;font-size:16px;margin-bottom:14px;"></select>
+      <input id="regCode" type="tel" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="管理者から聞いた4桁の番号" style="width:100%;box-sizing:border-box;padding:14px;border:1px solid #ccc;border-radius:10px;font-size:18px;letter-spacing:6px;text-align:center;margin-bottom:14px;">
       <button class="btn-back" style="background:#2E7D32;" id="regBtn" onclick="doRegister()">この名前で登録する</button>
       <div id="regMsg" style="font-size:13px;color:#c00;margin-top:12px;min-height:18px;"></div>
     </div>
@@ -264,6 +265,14 @@
 
 <script>
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbxNeh517FPMHlPy8b6w3kDVU9ygesSH0fDZqE_z-YpLU1g-ymra8nVa0Lr8i_NM2y-XLw/exec';
+// 2026-12-07 本人確認：GAS へ送るとき LINE の券（idToken・accessToken）を添える。値はどこにも表示・保存しない
+function liffAuth_() {
+  const f = {};
+  try { const t = liff.getIDToken(); if (t) f.idToken = t; } catch (e) {}
+  try { const a = liff.getAccessToken(); if (a) f.accessToken = a; } catch (e) {}
+  return f;
+}
+function gasBody_(obj) { return JSON.stringify(Object.assign({}, obj, liffAuth_())); }
 const LIFF_ID = '2010271028-AaV0VL02';
 const WEEKDAY = ['日','月','火','水','木','金','土'];
 let userId = null;
@@ -285,7 +294,7 @@ setInterval(updateClock, 10000);
 async function api(payload) {
   const res = await fetch(GAS_URL, {
     method: 'POST', headers: {'Content-Type':'text/plain;charset=utf-8'},
-    body: JSON.stringify(payload)
+    body: gasBody_(payload)
   });
   return res.json();
 }
@@ -432,6 +441,11 @@ async function showRegisterStep() {
   const sel = document.getElementById('regSelect');
   const btn = document.getElementById('regBtn');
   const list = (d && d.success) ? d.employees : [];
+  if (d && d.closed) {
+    showNotice('🔒', '登録の受付前です',
+      'はじめての登録は、管理者が受付を開けている間だけできます。\n管理者に「紐付けの受付を開ける」を押してもらってから、もう一度開いてください。');
+    return;
+  }
   if (!list.length) {
     showNotice('ℹ️', '登録待ちがありません',
       'あなたの登録枠がまだありません。\n管理者に「社員の追加」を依頼してください。');
@@ -449,10 +463,12 @@ async function doRegister() {
   const name  = document.getElementById('regSelect').selectedOptions[0].textContent;
   const msg   = document.getElementById('regMsg');
   if (!empId) { msg.textContent = '名前を選んでください'; return; }
+  const code = (document.getElementById('regCode').value || '').trim();
+  if (!/^\d{4}$/.test(code)) { msg.textContent = '管理者から聞いた4桁の番号を入れてください'; return; }
   if (!confirm('あなたは「' + name + '」さんですか？\nこの登録はあなたのスマホと結びつきます。')) return;
   showLoading(true);
   try {
-    const d = await api({ type: 'bind_my_line_id', userId, employeeId: empId });
+    const d = await api({ type: 'bind_my_line_id', userId, employeeId: empId, code });
     if (!d.success) { msg.textContent = d.message || '登録に失敗しました'; showLoading(false); return; }
     await loadStatus();   // 登録完了 → 通常の打刻画面へ
   } catch (e) {

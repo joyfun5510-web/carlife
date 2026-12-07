@@ -390,6 +390,14 @@
 
 <script>
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbxNeh517FPMHlPy8b6w3kDVU9ygesSH0fDZqE_z-YpLU1g-ymra8nVa0Lr8i_NM2y-XLw/exec';
+// 2026-12-07 本人確認：GAS へ送るとき LINE の券（idToken・accessToken）を添える。値はどこにも表示・保存しない
+function liffAuth_() {
+  const f = {};
+  try { const t = liff.getIDToken(); if (t) f.idToken = t; } catch (e) {}
+  try { const a = liff.getAccessToken(); if (a) f.accessToken = a; } catch (e) {}
+  return f;
+}
+function gasBody_(obj) { return JSON.stringify(Object.assign({}, obj, liffAuth_())); }
 const LIFF_ID = '2010271028-QX3EaKo3';
 let userId     = null;
 let myName     = '';
@@ -413,7 +421,7 @@ async function loadCalendar() {
     const res  = await fetch(GAS_URL, {
       method:  'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body:    JSON.stringify({ type: 'get_calendar', userId, year: curYear, month: curMonth })
+      body:    gasBody_({ type: 'get_calendar', userId, year: curYear, month: curMonth })
     });
     calData = await res.json();
     if (calData.success) {
@@ -590,7 +598,7 @@ async function loadMyPay() {
   try {
     const res = await fetch(GAS_URL, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ type: 'get_my_payroll', userId, year: nowY, month: nowM })
+      body: gasBody_({ type: 'get_my_payroll', userId, year: nowY, month: nowM })
     });
     const d = await res.json();
     // パート以外／時給未設定／取得失敗はカード非表示
@@ -668,7 +676,7 @@ async function pcSaveTarget() {
   try {
     const res = await fetch(GAS_URL, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ type: 'set_my_target', userId, amount: v })
+      body: gasBody_({ type: 'set_my_target', userId, amount: v })
     });
     const d = await res.json();
     if (d.success) { loadMyPay(); }

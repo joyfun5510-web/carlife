@@ -557,6 +557,20 @@
     </div>
 
     <div class="card">
+      <div class="card-title">🔗 新人の紐付けの受付</div>
+      <div style="font-size:13px;color:#555;line-height:1.7;">
+        新人が自分のスマホで「打刻」を開く前に押し、<strong>新人の名前を選んで</strong>ください。<strong>4桁の番号</strong>が出るので、新人に口頭で伝えてください（LINE で送らない）。<br>
+        受付は<strong>30分</strong>・<strong>1人</strong>登録したら閉じます。番号を5回間違えても閉じます。紐付けが済むと役員へ LINE でお知らせが届きます。
+      </div>
+      <button class="btn-login" style="background:#2E7D32;margin-top:8px;" onclick="openBindWindow()">🔗 紐付けの受付を開ける（30分）</button>
+      <div id="bindPick" style="display:none;margin-top:10px;">
+        <select id="bindEmp" style="width:100%;padding:12px;border:1px solid #ccc;border-radius:10px;font-size:16px;margin-bottom:8px;"></select>
+        <button class="btn-login" style="background:#2E7D32;" onclick="openBindWindowFor()">この人の受付を開ける</button>
+      </div>
+      <div class="msg" id="bindMsg" style="display:none;margin-top:10px;"></div>
+    </div>
+
+    <div class="card">
       <div class="card-title">⚙ 在籍社員</div>
       <div id="empSetList"></div>
       <div class="msg" id="empSetMsg" style="display:none;margin-top:10px;"></div>
@@ -572,6 +586,14 @@
 
 <script>
 const GAS_URL  = 'https://script.google.com/macros/s/AKfycbxNeh517FPMHlPy8b6w3kDVU9ygesSH0fDZqE_z-YpLU1g-ymra8nVa0Lr8i_NM2y-XLw/exec';
+// 2026-12-07 本人確認：GAS へ送るとき LINE の券（idToken・accessToken）を添える。値はどこにも表示・保存しない
+function liffAuth_() {
+  const f = {};
+  try { const t = liff.getIDToken(); if (t) f.idToken = t; } catch (e) {}
+  try { const a = liff.getAccessToken(); if (a) f.accessToken = a; } catch (e) {}
+  return f;
+}
+function gasBody_(obj) { return JSON.stringify(Object.assign({}, obj, liffAuth_())); }
 const LIFF_ID  = '2010271028-72okUqAO';
 let userId     = null;
 let dashData   = null;
@@ -585,7 +607,7 @@ async function loadDashboard() {
     const dashRes = await fetch(GAS_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ type: 'get_dashboard', userId })
+      body: gasBody_({ type: 'get_dashboard', userId })
     });
 
     const data = await dashRes.json();
@@ -856,7 +878,7 @@ async function processLeave(appId, type, actionsEl) {
     const res  = await fetch(GAS_URL, {
       method:  'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body:    JSON.stringify({ type, applicationId: appId, approverId: userId })
+      body:    gasBody_({ type, applicationId: appId, approverId: userId })
     });
     const data = await res.json();
     const card = document.getElementById('leave-' + appId);
@@ -1119,6 +1141,34 @@ async function addEmployee() {
   await loadEmpSettings();
 }
 
+async function openBindWindow() {
+  const msg = document.getElementById('bindMsg');
+  const pick = document.getElementById('bindPick');
+  msg.className='msg'; msg.style.color='#555'; msg.textContent='紐付け待ちの社員を読んでいます...'; msg.style.display='block';
+  pick.style.display='none';
+  const d = await api({ type:'open_bind_window' });
+  if (!d.success) { msg.className='msg error'; msg.textContent='エラー：'+(d.message||''); return; }
+  const list = d.employees || [];
+  if (!list.length) { msg.className='msg error'; msg.textContent='紐付け待ちの社員がいません（先に「社員を追加」してください）'; return; }
+  const sel = document.getElementById('bindEmp');
+  sel.innerHTML = '';
+  list.forEach(e => { const o = document.createElement('option'); o.value = e.id; o.textContent = e.name + '（' + e.id + '）'; sel.appendChild(o); });
+  pick.style.display='block';
+  msg.className='msg'; msg.textContent='紐付ける新人を選んで「この人の受付を開ける」を押してください。';
+}
+
+async function openBindWindowFor() {
+  const msg = document.getElementById('bindMsg');
+  const empId = document.getElementById('bindEmp').value;
+  if (!empId) return;
+  msg.className='msg'; msg.style.color='#555'; msg.textContent='受付を開けています...'; msg.style.display='block';
+  const d = await api({ type:'open_bind_window', employeeId: empId });
+  if (!d.success) { msg.className='msg error'; msg.textContent='エラー：'+(d.message||''); return; }
+  document.getElementById('bindPick').style.display='none';
+  msg.className='msg success';
+  msg.textContent='✅ '+d.name+' さんの番号「'+d.code+'」（'+d.until+' まで）。本人に口頭で伝え、「打刻」を開いて名前と番号を入れてもらってください。';
+}
+
 async function retireEmployee(empId, name) {
   if (!confirm(name+' さんを退職にします。\n（打刻・集計の対象外になりますが、過去の記録は残ります）\nよろしいですか？')) return;
   const d = await api({ type:'retire_employee', employeeId: empId });
@@ -1177,7 +1227,7 @@ let kYear = null, kMonth = null, kData = null, kWorking = {};
 async function api(payload) {
   const res = await fetch(GAS_URL, {
     method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(Object.assign({ userId }, payload))
+    body: gasBody_(Object.assign({ userId }, payload))
   });
   return res.json();
 }
