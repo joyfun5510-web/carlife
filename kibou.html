@@ -98,6 +98,7 @@ let userId = null, year, month, data = null, sel = new Map(); // ds -> '全休'|
 let cancelSel = new Set(); // 確定公休を「出勤に戻す」希望の日付(ds)
 let MIN_Y, MIN_M; // 当月（これより前の月には戻れない）
 const HW = h => (h === '午前' || h === '午後') ? 0.5 : 1; // 消費日数
+const isCH = ds => !!(data && (data.companyHolidays || []).indexOf(ds) >= 0); // 年末年始休み（上限に数えない）
 const HLABEL = { '午前':'前', '午後':'後' };
 const todayDs = () => { const n = new Date(); return n.getFullYear()+'/'+String(n.getMonth()+1).padStart(2,'0')+'/'+String(n.getDate()).padStart(2,'0'); };
 
@@ -115,7 +116,7 @@ async function load() {
   sel = new Map((d.kibou || []).filter(x => x.d > t).map(x => [x.d, x.h || '全休']));
   cancelSel = new Set((d.cancelReq || []).filter(x => x.d > t).map(x => x.d));  // 申請済みの「出勤に戻す」をプリロード
   document.getElementById('empName').textContent = d.name + ' さん';
-  document.getElementById('empSub').textContent = d.empType + '（休み希望は最大' + d.limit + '日/月）';
+  document.getElementById('empSub').textContent = d.empType + '（休み希望は最大' + d.limit + '日/月' + ((d.companyHolidays || []).length ? '・年末年始休みは数えません' : '') + '）';
   document.getElementById('monthLabel').textContent = year + '年 ' + month + '月';
   document.getElementById('loading').style.display = 'none';
   document.getElementById('main').style.display = 'block';
@@ -138,7 +139,7 @@ function render() {
   const first = new Date(year, month-1, 1).getDay();
   const confMap = new Map((data.confirmed || []).map(x => [x.d, x.h || '全休']));
   const confDays = (typeof data.confirmedDays === 'number') ? data.confirmedDays
-                 : (data.confirmed || []).reduce((s,x) => s + HW(x.h), 0);
+                 : (data.confirmed || []).reduce((s,x) => s + (isCH(x.d) ? 0 : HW(x.h)), 0);
   const n = new Date();
   const todayStr = n.getFullYear()+'/'+String(n.getMonth()+1).padStart(2,'0')+'/'+String(n.getDate()).padStart(2,'0');
   let html = DOW.map((d,i)=>`<div class="dow ${i===0?'sun':i===6?'sat':''}">${d}</div>`).join('');
@@ -166,8 +167,8 @@ function render() {
   }
   document.getElementById('grid').innerHTML = html;
   const c = document.getElementById('count');
-  let selDays = 0; sel.forEach(h => selDays += HW(h));
-  let cancelDays = 0; cancelSel.forEach(ds2 => cancelDays += HW(confMap.get(ds2)));
+  let selDays = 0; sel.forEach((h, ds) => { if (!isCH(ds)) selDays += HW(h); });
+  let cancelDays = 0; cancelSel.forEach(ds2 => { if (!isCH(ds2)) cancelDays += HW(confMap.get(ds2)); });
   const total = confDays - cancelDays + selDays;  // 確定−出勤に戻す＋希望 の消費日数で上限判定
   const over = total > data.limit;
   c.textContent = '公休 確定' + confDays + (cancelDays ? '−戻す' + cancelDays : '') + '＋希望' + selDays + ' ／ 上限' + data.limit + '日';

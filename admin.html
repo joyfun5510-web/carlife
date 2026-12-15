@@ -432,7 +432,7 @@
         ・日をタップで切替（青＝出勤予定／灰＝公休／点線＝半休／紫枠＝本人の休み希望／橙枠「戻」＝本人が出勤に戻したい日／<b>緑「有」＝承認済み有給（タップ不可・公休とは別枠）</b>）<br>
         ・タップごとに 出勤 → 全休 → 午前半休(前) → 午後半休(後) → 出勤 と循環。半休は0.5日。<br>
         ・「希望を反映」で本人の希望（休み追加・出勤に戻す）をまとめて取り込み→修正→「確定保存」<br>
-        ・正社員は月6日・パートは最大15日が目安。12月/1月は自由でOK。
+        ・上限：正社員 月6日／正社員（サポート）月8日（5月は11日・8月は13日）／パート 最大15日。年末年始休み（12/29〜1/3）は公休に入れても上限に数えません。
       </div>
     </div>
   </div>
@@ -538,6 +538,7 @@
           <label style="font-size:13px;color:#555;">雇用形態</label>
           <select id="neType" class="k-select">
             <option value="正社員">正社員</option>
+            <option value="正社員（サポート）">正社員（サポート）</option>
             <option value="パート">パート</option>
           </select>
         </div>
@@ -1108,6 +1109,7 @@ function renderEmpSettings() {
       <label style="font-size:12px;color:#777;">雇用形態</label>
       <select id="et_${e.id}" onchange="saveEmpType('${e.id}')" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px;">
         <option value="正社員" ${e.empType==='正社員'?'selected':''}>正社員</option>
+        <option value="正社員（サポート）" ${e.empType==='正社員（サポート）'?'selected':''}>正社員（サポート）</option>
         <option value="パート" ${e.empType==='パート'?'selected':''}>パート</option>
       </select>
       ${wageBlock}
@@ -1274,7 +1276,10 @@ function renderKoukyuuCalendar() {
   // 承認済み有給：ds -> h（表示のみ・タップ不可）
   const leaveMap = new Map(((kData.leave && kData.leave[empId]) || []).map(x => [x.d, x.h || '全休']));
   // 上限
-  const limit = (kData.types && kData.types[empId] === 'パート') ? 15 : 6;
+  const kType = (kData.types && kData.types[empId]) || '正社員';
+  const limit = (kData.limits && typeof kData.limits[empId] === 'number') ? kData.limits[empId]
+              : (kType === 'パート' ? 15 : 6);
+  const kCH = new Set(kData.companyHolidays || []);   // 年末年始休み（上限に数えない）
 
   let html = DOW.map((d, i) => `<div class="k-dow ${i === 0 ? 'sun' : i === 6 ? 'sat' : ''}">${d}</div>`).join('');
   for (let i = 0; i < first; i++) html += `<div class="k-cell blank"></div>`;
@@ -1301,9 +1306,11 @@ function renderKoukyuuCalendar() {
     html += `<div class="k-cell ${off ? 'off' : ''} ${half ? 'half' : ''} ${isKibou ? 'req-kibou' : ''} ${isCancel ? 'req-cancel' : ''} ${today ? 'today' : ''}" onclick="toggleKoukyuu('${ds}')">${d}${bd}${lvOverlap}</div>`;
   }
   document.getElementById('kCalendar').innerHTML = html;
-  let days = 0; map.forEach(h => days += KHW(h));
-  const limit_label = limit === 15 ? '（パート・最大15日）' : days === limit ? '（標準）' : '';
-  document.getElementById('kCount').textContent = '公休 ' + days + '日 / 上限' + limit + '日 ' + limit_label;
+  let days = 0, chDays = 0;
+  map.forEach((h, ds) => { if (kCH.has(ds)) chDays += KHW(h); else days += KHW(h); });
+  const limit_label = kType === 'パート' ? '（パート・最大15日）' : days === limit ? '（標準）' : '';
+  const ch_label = chDays ? '（ほかに年末年始休み ' + chDays + '日は数えない）' : '';
+  document.getElementById('kCount').textContent = '公休 ' + days + '日 / 上限' + limit + '日 ' + limit_label + ch_label;
 
   // 希望メモ（休み希望＋出勤に戻す希望＋有給）
   const unpicked = Array.from(kibouMap.keys()).filter(d => !map.has(d));
