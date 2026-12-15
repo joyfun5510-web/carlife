@@ -281,6 +281,8 @@
   .k-cell .khb.cb { background: #E65100; }
   .k-cell.leave { background: #E0F2F1; color: #00695C; border-color: #80CBC4; font-weight: bold; cursor: default; }
   .k-cell .khb.lv { background: #26A69A; }
+  .k-cell.tenkyuu { background: #FFF8E1; color: #8D6E63; border-color: #FFE082; font-weight: bold; cursor: default; }
+  .k-cell .khb.tk { background: #A1887F; }
   .k-cell.blank { background: transparent; border: none; cursor: default; }
   .k-cell.today { box-shadow: 0 0 0 2px #FF9800 inset; }
 
@@ -314,6 +316,7 @@
   .ov-cell.ov-no_out  { background:#FFEBEE; color:#c62828; font-weight:bold; }
   .ov-cell.ov-missing { background:#FFF3E0; color:#ef6c00; font-weight:bold; }
   .ov-cell.ov-koukyuu { background:#ECEFF1; color:#90A4AE; }
+  .ov-cell.ov-tenkyuu { background:#FFF8E1; color:#8D6E63; }
   .ov-cell.ov-leave   { background:#E3F2FD; color:#1565C0; }
   .ov-cell.ov-none    { background:#fff; color:#ddd; }
   table.ov-table td.col-today { box-shadow: inset 0 0 0 2px #37474F; }
@@ -393,6 +396,7 @@
         <span class="ov-cell ov-missing">×</span> 打刻なし（付け忘れ/欠勤）<br>
         <span class="ov-cell ov-done">出</span> 出勤
         <span class="ov-cell ov-koukyuu">休</span> 公休
+        <span class="ov-cell ov-tenkyuu">店</span> 店休
         <span class="ov-cell ov-leave">有</span> 有給
         セルをタップで✏修正へ
       </div>
@@ -432,7 +436,7 @@
         ・日をタップで切替（青＝出勤予定／灰＝公休／点線＝半休／紫枠＝本人の休み希望／橙枠「戻」＝本人が出勤に戻したい日／<b>緑「有」＝承認済み有給（タップ不可・公休とは別枠）</b>）<br>
         ・タップごとに 出勤 → 全休 → 午前半休(前) → 午後半休(後) → 出勤 と循環。半休は0.5日。<br>
         ・「希望を反映」で本人の希望（休み追加・出勤に戻す）をまとめて取り込み→修正→「確定保存」<br>
-        ・上限：正社員 月6日／正社員（サポート）月8日（5月は11日・8月は13日）／パート 最大15日。年末年始休み（12/29〜1/3）は公休に入れても上限に数えません。
+        ・上限：正社員 月6日（1月は4日・12月は5日）／正社員（サポート）月8日（5月は12日・8月は13日）／パート 最大15日。「店」＝店休（12/30〜1/3・毎年固定）は全員休みで、公休には数えません（タップ不可）。
       </div>
     </div>
   </div>
@@ -485,7 +489,7 @@
       <div class="card-title">📥 月次集計CSV（全社員）</div>
       <div style="font-size:12px;color:#555;margin-bottom:10px;line-height:1.6;">
         上で選択中の月（<span id="csvMonthLabel">—</span>）の全社員の集計CSVを<b>メールで送信</b>します。<br>
-        項目：社員ID／氏名／雇用形態／出勤日数／総勤務時間／平日・土曜・日祝勤務時間／公休日数／有給取得日数／欠勤日数（半休0.5換算）。
+        項目：社員ID／氏名／雇用形態／出勤日数／総勤務時間／平日・土曜・日祝勤務時間／公休日数／有給取得日数／欠勤日数／店休日数（半休0.5換算。店休＝12/30〜1/3 は公休日数に入りません）。
       </div>
       <button class="btn-login" style="background:#00897B;font-size:14px;" onclick="emailMonthlyCsv()">✉️ この月のCSVをメール送信</button>
       <div class="msg" id="csvMsg" style="display:none;margin-top:10px;"></div>
@@ -1278,8 +1282,8 @@ function renderKoukyuuCalendar() {
   // 上限
   const kType = (kData.types && kData.types[empId]) || '正社員';
   const limit = (kData.limits && typeof kData.limits[empId] === 'number') ? kData.limits[empId]
-              : (kType === 'パート' ? 15 : 6);
-  const kCH = new Set(kData.companyHolidays || []);   // 年末年始休み（上限に数えない）
+              : (kType === 'パート' ? 15 : kMonth === 1 ? 4 : kMonth === 12 ? 5 : 6);
+  const kCH = new Set(kData.companyHolidays || []);   // 店休（12/30〜1/3。公休に数えない）
 
   let html = DOW.map((d, i) => `<div class="k-dow ${i === 0 ? 'sun' : i === 6 ? 'sat' : ''}">${d}</div>`).join('');
   for (let i = 0; i < first; i++) html += `<div class="k-cell blank"></div>`;
@@ -1288,6 +1292,12 @@ function renderKoukyuuCalendar() {
     const h = map.get(ds);
     const off = !!h;
     const today = ds === todayStr;
+
+    // 店休：全員休み・タップ不可（有給が重なっていれば「有」も出す）
+    if (kCH.has(ds)) {
+      html += `<div class="k-cell tenkyuu ${today ? 'today' : ''}">${d}<span class="khb tk">店</span>${leaveMap.has(ds) ? '<span class="khb lv">有</span>' : ''}</div>`;
+      continue;
+    }
 
     // 承認済み有給の日（公休が重なっていない場合）＝緑表示・タップ不可（公休を設定する必要がない）
     const lv = leaveMap.get(ds);
@@ -1306,15 +1316,15 @@ function renderKoukyuuCalendar() {
     html += `<div class="k-cell ${off ? 'off' : ''} ${half ? 'half' : ''} ${isKibou ? 'req-kibou' : ''} ${isCancel ? 'req-cancel' : ''} ${today ? 'today' : ''}" onclick="toggleKoukyuu('${ds}')">${d}${bd}${lvOverlap}</div>`;
   }
   document.getElementById('kCalendar').innerHTML = html;
-  let days = 0, chDays = 0;
-  map.forEach((h, ds) => { if (kCH.has(ds)) chDays += KHW(h); else days += KHW(h); });
+  let days = 0; const chDays = kCH.size;
+  map.forEach((h, ds) => { if (!kCH.has(ds)) days += KHW(h); });
   const limit_label = kType === 'パート' ? '（パート・最大15日）' : days === limit ? '（標準）' : '';
-  const ch_label = chDays ? '（ほかに年末年始休み ' + chDays + '日は数えない）' : '';
+  const ch_label = chDays ? '（ほかに店休 ' + chDays + '日）' : '';
   document.getElementById('kCount').textContent = '公休 ' + days + '日 / 上限' + limit + '日 ' + limit_label + ch_label;
 
   // 希望メモ（休み希望＋出勤に戻す希望＋有給）
-  const unpicked = Array.from(kibouMap.keys()).filter(d => !map.has(d));
-  const cancelsPending = Array.from(cancelMap.keys()).filter(d => map.has(d));
+  const unpicked = Array.from(kibouMap.keys()).filter(d => !map.has(d) && !kCH.has(d));
+  const cancelsPending = Array.from(cancelMap.keys()).filter(d => map.has(d) && !kCH.has(d));
   const notes = [];
   if (unpicked.length > 0) notes.push('💜 休み希望あり（未反映 ' + unpicked.length + '日）');
   if (cancelsPending.length > 0) notes.push('🟠 出勤に戻す希望あり（' + cancelsPending.length + '日）');
@@ -1452,7 +1462,7 @@ function aeShowMsg(type, text) {
 // 月次一覧（全社員 × 1ヶ月・付け忘れ可視化）
 // ============================================================
 let ovY = null, ovM = null, ovLoadedKey = '';
-const OV_MARK = { done:'出', no_out:'⚠', missing:'×', koukyuu:'休', leave:'有', none:'' };
+const OV_MARK = { done:'出', no_out:'⚠', missing:'×', koukyuu:'休', tenkyuu:'店', leave:'有', none:'' };
 
 async function loadOverview() {
   if (ovY == null) { const n = new Date(); ovY = n.getFullYear(); ovM = n.getMonth() + 1; }

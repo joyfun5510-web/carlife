@@ -31,6 +31,8 @@
   .cell.fixed.tappable { cursor: pointer; }
   .cell.fixed.cancel { background: #FFF3E0; color: #E65100; border-color: #FFB74D; font-weight: bold; }
   .cell.fixed.cancel .hb { background: #E65100; }
+  .cell.tenkyuu { background: #FFF8E1; color: #8D6E63; border-color: #FFE082; cursor: not-allowed; }
+  .cell.tenkyuu .hb { background: #A1887F; }
   .cell.past { background: #fafafa; color: #ccc; border-color: #eee; cursor: not-allowed; }
   .cell.blank { background: transparent; border: none; cursor: default; }
   .cell.sun { color: #E53935; } .cell.sat { color: #1E88E5; }
@@ -72,6 +74,7 @@
       <div class="msg" id="msg"></div>
       <div style="font-size:11px;color:#999;margin-top:10px;line-height:1.6;">
         ・休みたい日をタップで選びます。タップするたびに <b>全休 → 午前半休(前) → 午後半休(後) → 解除</b> と切り替わります。<br>
+        ・「店」は店休（12/30〜1/3）です。全員お休みなので、選ぶ必要はありません。<br>
         ・半休は0.5日として数えます（例：全休4日＋半休4回＝6日分）。<br>
         ・<b>確定済み（灰色）の日をタップすると「出勤に戻す」申請</b>になります（もう一度タップで取消）。管理者が確定すると出勤予定に戻ります。<br>
         ・今日と過去の日はここでは選べません。<b>今日の休みは打刻画面の「今日は急に休みます」</b>から送ってください。<br>
@@ -98,7 +101,7 @@ let userId = null, year, month, data = null, sel = new Map(); // ds -> '全休'|
 let cancelSel = new Set(); // 確定公休を「出勤に戻す」希望の日付(ds)
 let MIN_Y, MIN_M; // 当月（これより前の月には戻れない）
 const HW = h => (h === '午前' || h === '午後') ? 0.5 : 1; // 消費日数
-const isCH = ds => !!(data && (data.companyHolidays || []).indexOf(ds) >= 0); // 年末年始休み（上限に数えない）
+const isCH = ds => !!(data && (data.companyHolidays || []).indexOf(ds) >= 0); // 店休（12/30〜1/3。公休に数えない・選べない）
 const HLABEL = { '午前':'前', '午後':'後' };
 const todayDs = () => { const n = new Date(); return n.getFullYear()+'/'+String(n.getMonth()+1).padStart(2,'0')+'/'+String(n.getDate()).padStart(2,'0'); };
 
@@ -113,10 +116,10 @@ async function load() {
   data = d;
   const t = todayDs();
   // 明日以降のみ編集対象（当日以前の希望行＝急な休みの自動起票分は触らない）
-  sel = new Map((d.kibou || []).filter(x => x.d > t).map(x => [x.d, x.h || '全休']));
-  cancelSel = new Set((d.cancelReq || []).filter(x => x.d > t).map(x => x.d));  // 申請済みの「出勤に戻す」をプリロード
+  sel = new Map((d.kibou || []).filter(x => x.d > t && !isCH(x.d)).map(x => [x.d, x.h || '全休']));
+  cancelSel = new Set((d.cancelReq || []).filter(x => x.d > t && !isCH(x.d)).map(x => x.d));  // 申請済みの「出勤に戻す」をプリロード
   document.getElementById('empName').textContent = d.name + ' さん';
-  document.getElementById('empSub').textContent = d.empType + '（休み希望は最大' + d.limit + '日/月' + ((d.companyHolidays || []).length ? '・年末年始休みは数えません' : '') + '）';
+  document.getElementById('empSub').textContent = d.empType + '（休み希望は最大' + d.limit + '日/月' + ((d.companyHolidays || []).length ? '・店休は数えません' : '') + '）';
   document.getElementById('monthLabel').textContent = year + '年 ' + month + '月';
   document.getElementById('loading').style.display = 'none';
   document.getElementById('main').style.display = 'block';
@@ -148,6 +151,7 @@ function render() {
     const ds = year+'/'+String(month).padStart(2,'0')+'/'+String(d).padStart(2,'0');
     const dow = new Date(year, month-1, d).getDay();
     const dowcls = dow===0?'sun':dow===6?'sat':'';
+    if (isCH(ds)) { html += `<div class="cell tenkyuu">${d}<span class="hb">店</span></div>`; continue; } // 店休は全員休み
     if (confMap.has(ds)) {
       const h = confMap.get(ds);
       const bd = HLABEL[h] ? `<span class="hb">${HLABEL[h]}</span>` : '';
