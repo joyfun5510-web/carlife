@@ -4,7 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>休み希望申請</title>
-<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<link rel="preconnect" href="https://static.line-scdn.net">
+<link rel="preconnect" href="https://api.line.me" crossorigin>
+<link rel="preconnect" href="https://script.google.com" crossorigin>
+<link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js" defer></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, 'Hiragino Sans', sans-serif; background: #f0f2f5; min-height: 100vh; }
@@ -95,6 +99,136 @@ function liffAuth_() {
   return f;
 }
 function gasBody_(obj) { return JSON.stringify(Object.assign({}, obj, liffAuth_())); }
+
+// ============================================================
+// 前回の内容の控え（このスマホの中だけ・2026-12-17）
+// 控えを出すのは、LIFF の初期化が終わり、今の LINE の人が控えの持ち主と同じだと分かってから（それまでは枠と「読み込み中」だけ）。
+// 同じ人だと分かったら GAS の返事は待たずにすぐ出し、最新が届いたら入れ替える。
+// 券・位置情報・給与・理由の文は控えに入れない。LINE の人が変わったとき・断られたときは全画面の控えを捨てる。
+// 7日たった控えは使わない（月ごとの控えは月ごとの保存日時で見る。開いた時に全画面の期限切れも掃除する）
+// ============================================================
+const TC_PRE = 'cl_tc1_', TC_KEY = TC_PRE + 'kibou', TC_MAX_MS = 7 * 24 * 3600 * 1000;
+function tcMark_(id) {   // 同じ人かを見るだけの短い印（LINE ID そのものは控えに入れない）
+  let a = 0x811c9dc5, b = 5381; const s = 'cl|' + id;
+  for (let i = 0; i < s.length; i++) { a = Math.imul(a ^ s.charCodeAt(i), 16777619); b = (Math.imul(b, 33) + s.charCodeAt(i)) | 0; }
+  return (a >>> 0).toString(36) + '-' + (b >>> 0).toString(36);
+}
+// サーバーや控えから来た文字を画面（innerHTML・属性）へ入れる前に通す
+function tcEsc_(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function tcFresh_(t) { return typeof t === 'number' && t <= Date.now() + 60000 && Date.now() - t < TC_MAX_MS; }
+// 月ごとの控え（months: 'yyyy-m' -> { t, d }）から期限切れの月を外す。外したら true
+function tcPrune_(months) {
+  let cut = false;
+  if (months && typeof months === 'object') Object.keys(months).forEach(k => { if (!months[k] || !tcFresh_(months[k].t)) { delete months[k]; cut = true; } });
+  return cut;
+}
+// 月ごとの控えから1か月分を出す（期限切れなら捨てて null）
+function tcMonth_(months, key) {
+  const o = months && months[key];
+  if (o && tcFresh_(o.t) && o.d) return o;
+  if (o) delete months[key];
+  return null;
+}
+// 開いた時：全画面の控えのうち、期限切れ・形のおかしいものを消す（中身は出さない）
+function tcSweep_() {
+  try { localStorage.removeItem(TC_PRE + 'admin'); } catch (e) {}   // 管理画面の控えは持たない（前の版の残りを消す。中身は読まない）
+  try {
+    Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).forEach(k => {
+      let c = null;
+      try { c = JSON.parse(localStorage.getItem(k)); } catch (e) {}
+      if (!c || !c.d || typeof c.u !== 'string' || !tcFresh_(c.t)) { localStorage.removeItem(k); return; }
+      if (tcPrune_(c.d.months)) localStorage.setItem(k, JSON.stringify(c));
+    });
+  } catch (e) {}
+}
+tcSweep_();
+// この画面の控えを読む。LINE の確認が済み、持ち主が今の人と同じ時だけ返す
+function tcLoad_() {
+  if (!userId) return null;
+  try {
+    const c = JSON.parse(localStorage.getItem(TC_KEY) || 'null');
+    if (c && c.d && c.u === tcMark_(userId) && tcFresh_(c.t)) { tcPrune_(c.d.months); return c; }
+    if (c) localStorage.removeItem(TC_KEY);
+  } catch (e) {}
+  return null;
+}
+function tcSave_(d) {
+  if (!userId || tcOut) return;   // 断られた後は書かない
+  try { if (d) tcPrune_(d.months); localStorage.setItem(TC_KEY, JSON.stringify({ t: Date.now(), u: tcMark_(userId), d: d })); } catch (e) {}
+}
+function tcDrop_() {
+  try { Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+}
+// サーバーに「この人には出せない」と断られた返事か（退職・登録なし・管理者でない・本人確認ができない）。
+// 当てはまったら、どの API の返事でも全画面の控えと表示を消す。
+// 一時的なもの（通信エラー・「混み合っています」・LINE の本人確認につながらない・入力の誤り）は当てはまらない
+function tcDenied_(d) {
+  if (!d || d.success !== false) return false;
+  const m = typeof d.message === 'string' ? d.message : '';
+  if (d.notRegistered === true) return true;
+  if (d.authError === true) return m.indexOf('つながりませんでした') < 0;
+  return m === '管理者権限がありません' || m.indexOf('登録されていないアカウントです') === 0 || m === '社員情報が取得できませんでした';
+}
+// この画面の通信は全部ここを通す（2026-12-17 3回目の直し）。
+// 断られた返事（tcDenied_）は、月の切り替えの連番などで捨てられる前に、ここで受ける：
+// 全画面の控えを消し、画面ごとの tcKick_ が開いているもの（日付の詳細・給与カード等）も含めて表示を消す。
+// 1度断られたら（tcOut）、この画面ではもう送らない・遅れて届いた返事も使わない・控えも書かない（呼んだ側へは返さず待たせたままにする）
+let tcOut = false;
+const TC_NEVER_ = () => new Promise(() => {});
+async function tcPost_(obj) {
+  if (tcOut) return TC_NEVER_();
+  const res = await fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: gasBody_(obj) });
+  const d = await res.json();
+  if (tcOut) return TC_NEVER_();
+  if (tcDenied_(d)) {
+    tcDrop_();
+    let stay = false;
+    try { stay = tcKick_(d) === true; } catch (e) {}
+    if (!stay) { tcOut = true; return TC_NEVER_(); }   // stay は打刻の「まだ紐付けていない人」（登録の画面へ進む）だけ
+  }
+  return d;
+}
+// どの画面の控えでも、持ち主が id の人でないものが1つでもあれば、全画面の控えを捨てる
+function tcOwner_(id) {
+  try {
+    const mark = tcMark_(id);
+    const other = Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).some(k => {
+      try { const c = JSON.parse(localStorage.getItem(k)); return !c || c.u !== mark; } catch (e) { return true; }
+    });
+    if (other) tcDrop_();
+  } catch (e) { tcDrop_(); }
+}
+// 画面の下の小さな知らせ（空なら消す）
+function tcNote_(text) {
+  let el = document.getElementById('tcNote');
+  if (!el) {
+    if (!text) return;
+    el = document.createElement('div'); el.id = 'tcNote';
+    el.style.cssText = 'position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(38,50,56,.9);color:#fff;font-size:12px;padding:8px 14px;border-radius:16px;z-index:900;pointer-events:none;white-space:nowrap;';
+    document.body.appendChild(el);
+  }
+  el.textContent = text || ''; el.style.display = text ? 'block' : 'none';
+}
+function tcWhen_(t) { const d = new Date(t); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); }
+// LINE の確認が済むまで GAS への問い合わせを待たせる（確認の前に押された月送り・タブを、券なしで送らない）
+let tcReadyOk_; const tcReady = new Promise(r => { tcReadyOk_ = r; });
+// LIFF を始めて本人の userId を決める。控えの持ち主が違えば全画面の控えを捨てる。ログイン画面へ移るときは false。
+// 初期化に失敗した・本人が分からない時はエラーを投げる（呼んだ側は控えを出さずにエラーを出す）
+async function tcBoot_() {
+  if (document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
+  await liff.init({ liffId: LIFF_ID });
+  if (!liff.isLoggedIn()) { tcDrop_(); liff.login(); return false; }
+  let id = '';
+  try { const j = liff.getDecodedIDToken(); if (j && typeof j.sub === 'string') id = j.sub; } catch (e) {}
+  if (!id) id = (await liff.getProfile()).userId;
+  if (!id || typeof id !== 'string') throw new Error('LINE の本人確認ができませんでした');
+  tcOwner_(id);
+  userId = id;
+  tcReadyOk_();
+  return true;
+}
 const LIFF_ID = '2010271028-O7CB5K21';
 const DOW = ['日','月','火','水','木','金','土'];
 let userId = null, year, month, data = null, sel = new Map(); // ds -> '全休'|'午前'|'午後'
@@ -105,14 +239,41 @@ const isCH = ds => !!(data && (data.companyHolidays || []).indexOf(ds) >= 0); //
 const HLABEL = { '午前':'前', '午後':'後' };
 const todayDs = () => { const n = new Date(); return n.getFullYear()+'/'+String(n.getMonth()+1).padStart(2,'0')+'/'+String(n.getDate()).padStart(2,'0'); };
 
-async function api(p) {
-  const res = await fetch(GAS_URL, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: gasBody_(Object.assign({userId}, p)) });
-  return res.json();
+async function api(p) { return tcPost_(Object.assign({userId}, p)); }
+// 断られた時（tcPost_ から呼ばれる）：控えと表示を消す・もう送れない
+function tcKick_(d) {
+  sending = false; seq++;
+  forget_(); blank_(d.message);
+  return false;
 }
 
-async function load() {
-  const d = await api({ type:'get_my_kibou', year, month });
-  if (!d.success) { showMsg('error', d.message); return; }
+let seq = 0;
+let locked = true;   // 最新の内容を確かめるまでは選べない・送れない（前回の内容のまま送らないため）
+let store = {};   // 'yyyy-m' -> { t, d }（前に見た月。LINE の確認が済んでから読む）
+let sending = false; // 送信中（二度押しを止める）
+function lock_(on) {
+  locked = on;
+  const g = document.getElementById('grid');
+  g.style.opacity = on ? '.55' : ''; g.style.pointerEvents = on ? 'none' : '';
+  if (on) document.getElementById('submitBtn').disabled = true;
+}
+function blank_(msg) {   // 日付のますを空にして、月の切り替えだけ使える形にする
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('main').style.display = 'block';
+  document.getElementById('monthLabel').textContent = year + '年 ' + month + '月';
+  document.getElementById('grid').innerHTML = '';
+  document.getElementById('count').textContent = '';
+  if (msg) showMsg('error', msg);
+}
+// 控えと、画面に出ている前回の内容を消す
+function forget_() {
+  tcDrop_(); store = {}; data = null; sel = new Map(); cancelSel = new Set(); tcNote_(''); lock_(true);
+  document.getElementById('empName').textContent = ''; document.getElementById('empSub').textContent = '';
+  document.getElementById('grid').innerHTML = '';
+  document.getElementById('main').style.display = 'none';
+  document.getElementById('loading').style.display = '';
+}
+function show_(d) {
   data = d;
   const t = todayDs();
   // 明日以降のみ編集対象（当日以前の希望行＝急な休みの自動起票分は触らない）
@@ -124,6 +285,35 @@ async function load() {
   document.getElementById('loading').style.display = 'none';
   document.getElementById('main').style.display = 'block';
   render();
+}
+async function load() {
+  const my = ++seq, y = year, m = month, key = y + '-' + m;
+  lock_(true);
+  let shown = false;
+  const old = tcMonth_(store, key);
+  if (old) {
+    try { show_(old.d); shown = true; tcNote_('前回（' + tcWhen_(old.t) + '）の内容です。更新中…（まだ選べません）'); }
+    catch (e) { delete store[key]; }
+  }
+  if (!shown && data) { blank_(''); tcNote_('読み込み中…'); }
+  try {
+    await tcReady;
+    if (my !== seq) return;
+    const d = await api({ type:'get_my_kibou', year: y, month: m });
+    if (my !== seq) return;   // 読込中に月が変わったら破棄
+    tcNote_('');
+    if (!d.success) { forget_(); blank_(d.message); return; }
+    delete store[key]; store[key] = { t: Date.now(), d: d };
+    const ks = Object.keys(store); while (ks.length > 3) delete store[ks.shift()];
+    tcSave_({ months: store });
+    lock_(false);
+    show_(d);
+  } catch (e) {
+    if (my !== seq) return;
+    tcNote_(''); lock_(true);
+    if (shown) showMsg('error', '通信エラーが発生しました（前回の内容です・送れません）。開き直してください。');
+    else blank_('通信エラーが発生しました。開き直してください。');
+  }
 }
 
 function changeMonth(delta) {
@@ -177,11 +367,12 @@ function render() {
   const over = total > data.limit;
   c.textContent = '公休 確定' + confDays + (cancelDays ? '−戻す' + cancelDays : '') + '＋希望' + selDays + ' ／ 上限' + data.limit + '日';
   c.className = 'count' + (over ? ' over' : '');
-  document.getElementById('submitBtn').disabled = over;
+  document.getElementById('submitBtn').disabled = over || locked || sending;
 }
 
 // タップで 全休 → 午前 → 午後 → 解除 を循環
 function toggle(ds) {
+  if (locked || sending) return;
   const cur = sel.get(ds);
   if (!cur) sel.set(ds, '全休');
   else if (cur === '全休') sel.set(ds, '午前');
@@ -192,21 +383,40 @@ function toggle(ds) {
 
 // 確定公休をタップで「出勤に戻す」希望のON/OFF
 function toggleCancel(ds) {
+  if (locked || sending) return;
   if (cancelSel.has(ds)) cancelSel.delete(ds);
   else cancelSel.add(ds);
   render();
 }
 
 async function submit() {
+  if (locked || sending) return;
+  sending = true;   // 送信中は二度押しできない
+  const btn = document.getElementById('submitBtn');
+  btn.disabled = true;
   showMsg('info', '送信中...');
   const dates = Array.from(sel.entries()).map(([d,h]) => ({ d, h })).sort((a,b) => a.d < b.d ? -1 : 1);
   const cancels = Array.from(cancelSel).sort();
-  const d = await api({ type:'submit_kibou', dates, year, month, cancels });
+  let d;
+  try {
+    d = await api({ type:'submit_kibou', dates, year, month, cancels });
+  } catch (e) {
+    sending = false;
+    showMsg('error', '通信エラーが発生しました。送れたか分からないときは、開き直して確かめてください。');
+    if (!locked) render();
+    return;
+  }
   if (d.success) {
+    store = {}; tcSave_({ months: {} });   // 送った後は前回の控えを使わない
+    lock_(true);                           // 送った後は押せないまま（画面が閉じる）
     const cnote = cancels.length ? '、出勤に戻す希望 ' + cancels.length + '日' : '';
     showMsg('success', '休み希望を送信しました（' + (d.days != null ? d.days : d.count) + '日分' + cnote + '）。管理者の確認をお待ちください。');
     setTimeout(() => { try { liff.closeWindow(); } catch(e){} }, 1800);
-  } else showMsg('error', d.message);
+  } else {
+    sending = false;
+    showMsg('error', d.message);
+    if (!locked) render();   // ボタンを元の状態に戻す
+  }
 }
 
 function showMsg(type, text) {
@@ -220,12 +430,14 @@ function showMsg(type, text) {
   MIN_Y = n.getFullYear(); MIN_M = n.getMonth() + 1;
   year = MIN_Y; month = MIN_M;
   try {
-    await liff.init({ liffId: LIFF_ID });
-    if (!liff.isLoggedIn()) { liff.login(); return; }
-    userId = (await liff.getProfile()).userId;
-    await load();
+    if (!await tcBoot_()) return;   // ここまでは「読み込み中」だけ
+    const c = tcLoad_();
+    store = (c && c.d.months) || {};
+    await load();                   // 同じ人の控えがあれば、GAS の返事を待たずに先に出る（最新が届くまで選べない）
   } catch(e) {
-    document.getElementById('loading').innerHTML = 'LINEアプリ内から開いてください。<br>' + (e&&e.message?e.message:'');
+    seq++; tcNote_('');
+    document.getElementById('main').style.display = 'none'; document.getElementById('loading').style.display = '';
+    document.getElementById('loading').innerHTML = 'LINEアプリ内から開いてください。<br>' + tcEsc_(e&&e.message?e.message:'');
   }
 })();
 </script>

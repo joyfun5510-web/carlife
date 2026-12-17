@@ -4,7 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>管理者ダッシュボード</title>
-<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<link rel="preconnect" href="https://static.line-scdn.net">
+<link rel="preconnect" href="https://api.line.me" crossorigin>
+<link rel="preconnect" href="https://script.google.com" crossorigin>
+<link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js" defer></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -519,7 +523,7 @@
 
       <div id="aeExisting" style="font-size:12px;color:#777;margin:8px 0;min-height:18px;"></div>
 
-      <button class="btn-login" style="background:#2E7D32;margin-top:6px;" onclick="aeSave()">💾 この日の勤怠を保存</button>
+      <button class="btn-login" style="background:#2E7D32;margin-top:6px;" id="aeSaveBtn" onclick="aeSave()" disabled>💾 この日の勤怠を保存</button>
       <div class="msg" id="aeMsg" style="display:none;margin-top:10px;"></div>
 
       <div style="font-size:11px;color:#999;margin-top:12px;line-height:1.7;">
@@ -599,6 +603,107 @@ function liffAuth_() {
   return f;
 }
 function gasBody_(obj) { return JSON.stringify(Object.assign({}, obj, liffAuth_())); }
+
+// ============================================================
+// 前回の内容の控え（このスマホの中だけ・2026-12-17）
+// ★管理画面は控えを持たない（2026-12-17 社長決定：前回の内容は、サーバーが管理者と確かめてから出す。
+//   サーバーの返事が来た時点で最新があるので、この画面は控えを書かない・読まない。前の版が残した管理画面の控えは開いた時に消す）。
+//   下の控えの道具は、ほかの5画面の控えを「人が変わった・断られた」時に消すために置いている。
+// （ほかの5画面）控えを出すのは、LIFF の初期化が終わり、今の LINE の人が控えの持ち主と同じだと分かってから。
+// 同じ人だと分かったら GAS の返事は待たずにすぐ出し、最新が届いたら入れ替える。
+// 券・位置情報・給与・理由の文は控えに入れない。LINE の人が変わったとき・断られたときは全画面の控えを捨てる。
+// 7日たった控えは使わない（月ごとの控えは月ごとの保存日時で見る。開いた時に全画面の期限切れも掃除する）
+// ============================================================
+const TC_PRE = 'cl_tc1_', TC_KEY = TC_PRE + 'admin', TC_MAX_MS = 7 * 24 * 3600 * 1000;
+function tcMark_(id) {   // 同じ人かを見るだけの短い印（LINE ID そのものは控えに入れない）
+  let a = 0x811c9dc5, b = 5381; const s = 'cl|' + id;
+  for (let i = 0; i < s.length; i++) { a = Math.imul(a ^ s.charCodeAt(i), 16777619); b = (Math.imul(b, 33) + s.charCodeAt(i)) | 0; }
+  return (a >>> 0).toString(36) + '-' + (b >>> 0).toString(36);
+}
+// サーバーや控えから来た文字を画面（innerHTML・属性）へ入れる前に通す
+function tcEsc_(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function tcFresh_(t) { return typeof t === 'number' && t <= Date.now() + 60000 && Date.now() - t < TC_MAX_MS; }
+// 月ごとの控え（months: 'yyyy-m' -> { t, d }）から期限切れの月を外す。外したら true
+function tcPrune_(months) {
+  let cut = false;
+  if (months && typeof months === 'object') Object.keys(months).forEach(k => { if (!months[k] || !tcFresh_(months[k].t)) { delete months[k]; cut = true; } });
+  return cut;
+}
+// 月ごとの控えから1か月分を出す（期限切れなら捨てて null）
+function tcMonth_(months, key) {
+  const o = months && months[key];
+  if (o && tcFresh_(o.t) && o.d) return o;
+  if (o) delete months[key];
+  return null;
+}
+// 開いた時：全画面の控えのうち、期限切れ・形のおかしいものを消す（中身は出さない）
+function tcSweep_() {
+  try { localStorage.removeItem(TC_PRE + 'admin'); } catch (e) {}   // 管理画面の控えは持たない（前の版の残りを消す。中身は読まない）
+  try {
+    Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).forEach(k => {
+      let c = null;
+      try { c = JSON.parse(localStorage.getItem(k)); } catch (e) {}
+      if (!c || !c.d || typeof c.u !== 'string' || !tcFresh_(c.t)) { localStorage.removeItem(k); return; }
+      if (tcPrune_(c.d.months)) localStorage.setItem(k, JSON.stringify(c));
+    });
+  } catch (e) {}
+}
+tcSweep_();
+// （管理画面には、控えを読む tcLoad_・書く tcSave_ を置かない）
+function tcDrop_() {
+  try { Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+}
+// サーバーに「この人には出せない」と断られた返事か（退職・登録なし・管理者でない・本人確認ができない）。
+// 当てはまったら、どの API の返事でも全画面の控えと表示を消す。
+// 一時的なもの（通信エラー・「混み合っています」・LINE の本人確認につながらない・入力の誤り）は当てはまらない
+function tcDenied_(d) {
+  if (!d || d.success !== false) return false;
+  const m = typeof d.message === 'string' ? d.message : '';
+  if (d.notRegistered === true) return true;
+  if (d.authError === true) return m.indexOf('つながりませんでした') < 0;
+  return m === '管理者権限がありません' || m.indexOf('登録されていないアカウントです') === 0 || m === '社員情報が取得できませんでした';
+}
+// どの画面の控えでも、持ち主が id の人でないものが1つでもあれば、全画面の控えを捨てる
+function tcOwner_(id) {
+  try {
+    const mark = tcMark_(id);
+    const other = Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).some(k => {
+      try { const c = JSON.parse(localStorage.getItem(k)); return !c || c.u !== mark; } catch (e) { return true; }
+    });
+    if (other) tcDrop_();
+  } catch (e) { tcDrop_(); }
+}
+// 画面の下の小さな知らせ（空なら消す）
+function tcNote_(text) {
+  let el = document.getElementById('tcNote');
+  if (!el) {
+    if (!text) return;
+    el = document.createElement('div'); el.id = 'tcNote';
+    el.style.cssText = 'position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(38,50,56,.9);color:#fff;font-size:12px;padding:8px 14px;border-radius:16px;z-index:900;pointer-events:none;white-space:nowrap;';
+    document.body.appendChild(el);
+  }
+  el.textContent = text || ''; el.style.display = text ? 'block' : 'none';
+}
+function tcWhen_(t) { const d = new Date(t); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); }
+// LINE の確認が済むまで GAS への問い合わせを待たせる（確認の前に押された月送り・タブを、券なしで送らない）
+let tcReadyOk_; const tcReady = new Promise(r => { tcReadyOk_ = r; });
+// LIFF を始めて本人の userId を決める。控えの持ち主が違えば全画面の控えを捨てる。ログイン画面へ移るときは false。
+// 初期化に失敗した・本人が分からない時はエラーを投げる（呼んだ側は控えを出さずにエラーを出す）
+async function tcBoot_() {
+  if (document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
+  await liff.init({ liffId: LIFF_ID });
+  if (!liff.isLoggedIn()) { tcDrop_(); liff.login(); return false; }
+  let id = '';
+  try { const j = liff.getDecodedIDToken(); if (j && typeof j.sub === 'string') id = j.sub; } catch (e) {}
+  if (!id) id = (await liff.getProfile()).userId;
+  if (!id || typeof id !== 'string') throw new Error('LINE の本人確認ができませんでした');
+  tcOwner_(id);
+  userId = id;
+  tcReadyOk_();
+  return true;
+}
 const LIFF_ID  = '2010271028-72okUqAO';
 let userId     = null;
 let dashData   = null;
@@ -606,33 +711,64 @@ let dashData   = null;
 document.getElementById('headerDate').textContent =
   new Date().toLocaleDateString('ja-JP', { month: 'long', day: 'numeric', weekday: 'short' });
 
+let dashSeq = 0;
+let tcOut = false;   // サーバーに断られた後（拒否画面のまま。開き直すまで何も出さない・送らない・届いた返事も使わない）
+// （前の版が残した管理画面の控えは、開いた時に tcSweep_ が中身を読まずに消している）
+
+// どの API でも、サーバーに断られたら（管理者でなくなった・退職・本人確認ができない＝tcDenied_）ここへ来る。
+// 全画面の控え・覚えている中身・表示を全部消して、拒否画面にする。
+// 一時的な通信エラー・「混み合っています」等ではここへ来ない（今の表示とエラー表示のまま）
+function adminKick_(msg) {
+  tcOut = true;
+  tcDrop_();
+  dashSeq++; kSeq++; aeSeq++; ovSeq++; paySeq++;
+  dashData = null; pkData = null;
+  kData = null; kWorking = {}; kStale = true; kLoadedAt = 0;
+  aeData = null; aeRecords = {}; aeMarks = null; aeMarkNone = ''; aeLoadedKey = ''; aeTarget = '';
+  empSetData = null; ovLoadedKey = ''; ovLoadedAt = 0;
+  Object.keys(lvCache).forEach(k => { delete lvCache[k]; });
+  tcNote_('');
+  ['summaryGrid', 'attTable', 'pendingLeaveList', 'balTable', 'pkAlert', 'kEmployee', 'kCalendar', 'kCount', 'kKibouNote', 'kMsg',
+   'payTable', 'csvMsg', 'aeEmployee', 'aeExisting', 'aeMsg', 'neMsg', 'bindEmp', 'bindMsg', 'empSetList', 'empSetMsg', 'empRetiredList', 'ovGrid']
+    .forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
+  ['aeIn', 'aeOut'].forEach(id => { const el = document.getElementById(id); if (el) { el.value = ''; el.disabled = true; } });
+  const sb = document.getElementById('aeSaveBtn'); if (sb) sb.disabled = true;
+  const badge = document.getElementById('kkBadge'); if (badge) { badge.className = 'kk-badge'; badge.textContent = ''; }
+  document.getElementById('loadingWrap').style.display = 'none';
+  document.getElementById('denyOverlay').style.display = 'flex';
+  document.getElementById('denyMsg').textContent = msg || '管理者権限がありません';
+}
+
 async function loadDashboard() {
-  document.getElementById('loadingWrap').style.display = 'block';
+  const my = ++dashSeq;
+  const shown = !!dashData;
+  if (!shown) document.getElementById('loadingWrap').style.display = 'block';
   try {
-    const dashRes = await fetch(GAS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: gasBody_({ type: 'get_dashboard', userId })
-    });
+    // 未反映の休み希望も1回の問い合わせで受け取る（2026-12-17）
+    // 管理者でない・退職などで断られた時は、api() の中で拒否画面になる（ここへは戻らない）
+    const data = await api({ type: 'get_dashboard', withPending: true });
+    if (my !== dashSeq) return;
 
-    const data = await dashRes.json();
-
-    if (!data.success) {
+    if (!data.success) {   // 一時的な失敗（混み合っています等）
+      if (shown) { tcNote_('⚠️ 更新できませんでした。開き直してください'); return; }
       document.getElementById('denyOverlay').style.display = 'flex';
       document.getElementById('denyMsg').textContent = data.message || '管理者権限がありません';
-      document.getElementById('loadingWrap').style.display = 'none';
       return;
     }
 
     document.getElementById('denyOverlay').style.display = 'none';
+    tcNote_('');
     dashData = data;
     renderDashboard(data);
-    loadPendingKibou();   // 未反映の休み希望（失敗しても本体に影響しないので待たない）
+    if (data.pendingKibou && data.pendingKibou.success) { pkData = data.pendingKibou; renderPendingKibou(); }
+    else loadPendingKibou();   // 一緒に取れなかったとき（失敗しても本体に影響しないので待たない）
   } catch (e) {
+    if (my !== dashSeq) return;
+    if (shown) { tcNote_('⚠️ 更新できませんでした。開き直してください'); return; }
     document.getElementById('denyOverlay').style.display = 'flex';
     document.getElementById('denyMsg').textContent = '通信エラーが発生しました';
   } finally {
-    document.getElementById('loadingWrap').style.display = 'none';
+    if (my === dashSeq) document.getElementById('loadingWrap').style.display = 'none';
   }
 }
 
@@ -688,12 +824,12 @@ function renderPendingKibou() {
     const ageCls = g.ageDays >= 2 ? 'warn' : (g.ageDays >= 1 ? '' : 'new');
     const ageTxt = g.ageDays >= 1 ? g.ageDays + '日経過' : '今日';
     const retired = g.active ? '' : '<br><span style="color:#C62828;">※退職者の残骸（画面で選べません）</span>';
-    return '<div class="pk-row" onclick="pkJump(\'' + g.empId + '\',' + g.year + ',' + g.month + ')">'
-      + '<div class="pk-name">' + g.name + '</div>'
-      + '<div class="pk-detail">' + g.year + '年' + g.month + '月<br>' + parts.join('<br>')
-      + (g.firstSubmitted ? '<br><span style="color:#999;">提出 ' + g.firstSubmitted + '</span>' : '')
+    return '<div class="pk-row" data-emp="' + tcEsc_(g.empId) + '" data-y="' + tcEsc_(g.year) + '" data-m="' + tcEsc_(g.month) + '">'
+      + '<div class="pk-name">' + tcEsc_(g.name) + '</div>'
+      + '<div class="pk-detail">' + tcEsc_(g.year) + '年' + tcEsc_(g.month) + '月<br>' + parts.map(x => tcEsc_(x)).join('<br>')
+      + (g.firstSubmitted ? '<br><span style="color:#999;">提出 ' + tcEsc_(g.firstSubmitted) + '</span>' : '')
       + retired + '</div>'
-      + '<div class="pk-age ' + ageCls + '">' + ageTxt + '</div>'
+      + '<div class="pk-age ' + ageCls + '">' + tcEsc_(ageTxt) + '</div>'
       + '</div>';
   }).join('');
 
@@ -704,7 +840,7 @@ function renderPendingKibou() {
 
   if (box) {
     box.className = 'pk-alert on' + (urgent ? ' urgent' : '');
-    box.innerHTML = '<div class="pk-head">' + head + '</div><div class="pk-sub">' + sub + '</div>' + rows;
+    box.innerHTML = '<div class="pk-head">' + tcEsc_(head) + '</div><div class="pk-sub">' + sub + '</div>' + rows;
   }
 }
 
@@ -712,7 +848,9 @@ function renderPendingKibou() {
 async function pkJump(empId, y, m) {
   kYear = y; kMonth = m;
   activateTab('koukyuu');
-  await loadKoukyuu();
+  const ok = await loadKoukyuu();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (!ok) return;   // 読み込めなかった（エラーと「読み直す」は公休タブに出ている）
   const sel = document.getElementById('kEmployee');
   if (sel && Array.from(sel.options).some(o => o.value === empId)) {
     sel.value = empId;
@@ -720,7 +858,6 @@ async function pkJump(empId, y, m) {
   } else {
     showKMsg('error', 'この社員は公休画面の対象外です（退職者など）。スプレッドシートの「公休設定」で直接ご確認ください。');
   }
-  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function renderAttendance(data) {
@@ -748,13 +885,13 @@ function renderAttendance(data) {
   tbody.innerHTML = data.allEmployees.map(e => `
     <tr>
       <td>
-        <strong>${e.name}</strong>
-        ${e.flag ? `<br><span class="badge badge-urgent">⚠️ ${e.flag}</span>` : ''}
+        <strong>${tcEsc_(e.name)}</strong>
+        ${e.flag ? `<br><span class="badge badge-urgent">⚠️ ${tcEsc_(e.flag)}</span>` : ''}
       </td>
-      <td><span class="badge ${statusBadge(e.status)}">${e.status}</span></td>
-      <td>${e.clockIn  || '—'} ${locLink(e.clockInLoc)}</td>
-      <td>${e.clockOut || '—'} ${locLink(e.clockOutLoc)}</td>
-      <td>${e.hours !== '' && e.hours != null ? e.hours + 'h' : '—'}</td>
+      <td><span class="badge ${statusBadge(e.status)}">${tcEsc_(e.status)}</span></td>
+      <td>${tcEsc_(e.clockIn  || '—')} ${locLink(e.clockInLoc)}</td>
+      <td>${tcEsc_(e.clockOut || '—')} ${locLink(e.clockOutLoc)}</td>
+      <td>${e.hours !== '' && e.hours != null ? tcEsc_(e.hours) + 'h' : '—'}</td>
     </tr>
   `).join('');
 }
@@ -781,16 +918,16 @@ function renderLeave(pending) {
     const half = app.halfType === '午前' ? '（午前半休 10-14時）' : app.halfType === '午後' ? '（午後半休 14-18時）' : '';
     const period = half ? (fmtDate(app.startDate) + ' ' + half) : (fmtDate(app.startDate) + ' 〜 ' + fmtDate(app.endDate));
     return `
-    <div class="leave-card" id="leave-${app.id}">
-      <div class="leave-name">${app.name}</div>
+    <div class="leave-card" id="leave-${tcEsc_(app.id)}" data-id="${tcEsc_(app.id)}">
+      <div class="leave-name">${tcEsc_(app.name)}</div>
       <div class="leave-info">
-        📅 ${period}（${app.days}日）<br>
-        📝 ${app.reason || '理由なし'}<br>
-        🕐 申請：${app.appliedAt}
+        📅 ${tcEsc_(period)}（${tcEsc_(app.days)}日）<br>
+        📝 ${tcEsc_(app.reason || '理由なし')}<br>
+        🕐 申請：${tcEsc_(app.appliedAt)}
       </div>
       <div class="leave-actions">
-        <button class="btn-approve" onclick="approveLeave('${app.id}', this)">✅ 承認</button>
-        <button class="btn-reject"  onclick="rejectLeave('${app.id}', this)">❌ 否認</button>
+        <button class="btn-approve">✅ 承認</button>
+        <button class="btn-reject">❌ 否認</button>
       </div>
     </div>`;
   }).join('');
@@ -814,19 +951,19 @@ function renderBalance(balance) {
     const pct   = b.total > 0 ? Math.round(b.remaining / b.total * 100) : 0;
     const cls   = pct >= 50 ? 'high' : pct >= 25 ? 'mid' : 'low';
     return `
-      <tr onclick="toggleLeaveDetail('${b.employeeId}', '${b.name}')" style="cursor:pointer;">
-        <td><strong>${b.name}</strong> <span style="font-size:10px;color:#bbb;">▼</span></td>
-        <td>${b.total}日</td>
-        <td>${b.used}日</td>
-        <td><strong>${b.remaining}日</strong>
+      <tr data-emp="${tcEsc_(b.employeeId)}" data-name="${tcEsc_(b.name)}" style="cursor:pointer;">
+        <td><strong>${tcEsc_(b.name)}</strong> <span style="font-size:10px;color:#bbb;">▼</span></td>
+        <td>${tcEsc_(b.total)}日</td>
+        <td>${tcEsc_(b.used)}日</td>
+        <td><strong>${tcEsc_(b.remaining)}日</strong>
           <div class="progress-bar">
             <div class="progress-fill ${cls}" style="width:${pct}%"></div>
           </div>
         </td>
         <td style="font-size:11px;color:#aaa;">${pct}%</td>
       </tr>
-      <tr id="lvd-${b.employeeId}" style="display:none;">
-        <td colspan="5" style="background:#F7F9FA;padding:8px 12px;" id="lvd-body-${b.employeeId}"></td>
+      <tr id="lvd-${tcEsc_(b.employeeId)}" style="display:none;">
+        <td colspan="5" style="background:#F7F9FA;padding:8px 12px;" id="lvd-body-${tcEsc_(b.employeeId)}"></td>
       </tr>
     `;
   }).join('');
@@ -846,11 +983,11 @@ async function toggleLeaveDetail(empId, name) {
   }
   const d = lvCache[empId];
   if (!d || !d.success) {
-    body.innerHTML = '<span style="color:#C62828;font-size:12px;">' + ((d && d.message) || '取得エラー') + '</span>';
+    body.innerHTML = '<span style="color:#C62828;font-size:12px;">' + tcEsc_((d && d.message) || '取得エラー') + '</span>';
     delete lvCache[empId];
     return;
   }
-  const md = ds => { const p = ds.split('/'); return Number(p[1]) + '/' + Number(p[2]); };
+  const md = ds => { const p = String(ds).split('/'); return Number(p[1]) + '/' + Number(p[2]); };
   const note = (d.used != null && Math.round((d.used - d.listDays) * 10) / 10 > 0)
     ? '<div style="font-size:11px;color:#999;margin-top:4px;">※ほかにシステム導入前の使用 ' + (Math.round((d.used - d.listDays) * 10) / 10) + '日を含みます</div>'
     : '';
@@ -862,9 +999,9 @@ async function toggleLeaveDetail(empId, name) {
     const period = x.start === x.end ? md(x.start) : md(x.start) + ' 〜 ' + md(x.end);
     const halfBadge = (x.half === '午前' || x.half === '午後')
       ? ' <span style="background:#26A69A;color:#fff;border-radius:4px;padding:0 4px;font-size:10px;">' + x.half + '半休</span>' : '';
-    return '<div style="padding:2px 0;font-size:12.5px;">📅 ' + period + halfBadge + '（' + x.days + '日）</div>';
+    return '<div style="padding:2px 0;font-size:12.5px;">📅 ' + period + halfBadge + '（' + tcEsc_(x.days) + '日）</div>';
   }).join('');
-  body.innerHTML = '<div style="font-size:11px;color:#888;margin-bottom:3px;">' + name + ' さんの有給消化日（' + d.fiscalYear + '年度・承認済み ' + d.listDays + '日）</div>' + list + note;
+  body.innerHTML = '<div style="font-size:11px;color:#888;margin-bottom:3px;">' + tcEsc_(name) + ' さんの有給消化日（' + tcEsc_(d.fiscalYear) + '年度・承認済み ' + tcEsc_(d.listDays) + '日）</div>' + list + note;
 }
 
 async function approveLeave(appId, btn) {
@@ -880,12 +1017,7 @@ async function rejectLeave(appId, btn) {
 async function processLeave(appId, type, actionsEl) {
   actionsEl.querySelectorAll('button').forEach(b => b.disabled = true);
   try {
-    const res  = await fetch(GAS_URL, {
-      method:  'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body:    gasBody_({ type, applicationId: appId, approverId: userId })
-    });
-    const data = await res.json();
+    const data = await api({ type, applicationId: appId, approverId: userId });   // 断られた時は api() の中で拒否画面になる
     const card = document.getElementById('leave-' + appId);
     if (data.success) {
       card.style.opacity   = '0.5';
@@ -917,6 +1049,7 @@ async function requestKibou() {
 }
 
 function reflectKibou() {
+  if (kNotReady_()) return;
   if (!kData) return;
   const empId = document.getElementById('kEmployee').value;
   const kibouArr  = kData.kibou     ? (kData.kibou[empId]     || []) : [];
@@ -979,13 +1112,14 @@ async function applyAllKibouFlow() {
     return;
   }
 
-  await loadKoukyuu();
+  const reread = await loadKoukyuu();
   await loadPendingKibou();
   let done = '✅ ' + res.applied + '名 / ' + res.days + '日を確定しました';
   if (res.skipped && res.skipped.length) {
     done += '　※' + res.skipped.length + '名は未反映のまま（上限超えなど）。個別に調整してください';
   }
-  showKMsg('success', done);
+  if (reread) showKMsg('success', done);
+  else kFail_(done + '　ただし、そのあとの読み込みに失敗しました。');
 }
 
 // ============================================================
@@ -1000,6 +1134,9 @@ function payMonth(delta) {
   if (payMonth2 > 12) { payMonth2 = 1; payYear++; }
   if (payMonth2 < 1)  { payMonth2 = 12; payYear--; }
   updatePayMonthLabels();
+  // 月を切り替えたら、前の月の集計（出ているもの・まだ届いていない返事）を新しい月の見出しの下に出さない
+  paySeq++;
+  document.getElementById('payTable').innerHTML = '';
 }
 function updatePayMonthLabels() {
   const t = payYear + '年 ' + payMonth2 + '月';
@@ -1021,11 +1158,14 @@ async function emailMonthlyCsv() {
     msg.textContent = 'エラー：' + d.message;
   }
 }
+let paySeq = 0;   // 集計の連番（続けて押した時、古い返事を捨てる）
 async function loadPayroll() {
   if (!payYear) payMonthInit();
+  const my = ++paySeq;
   document.getElementById('payTable').innerHTML = '<div style="text-align:center;color:#aaa;padding:16px;">集計中...</div>';
   const d = await api({ type: 'get_payroll', year: payYear, month: payMonth2 });
-  if (!d.success) { document.getElementById('payTable').innerHTML = '<div style="color:#c00;padding:8px;">' + d.message + '</div>'; return; }
+  if (my !== paySeq) return;   // 後から押した集計が出る
+  if (!d.success) { document.getElementById('payTable').innerHTML = '<div style="color:#c00;padding:8px;">' + tcEsc_(d.message) + '</div>'; return; }
   if (!d.payroll.length) {
     document.getElementById('payTable').innerHTML = '<div style="text-align:center;color:#aaa;padding:16px;">パート社員がいません（「⚙社員」タブで雇用形態をパートに設定）</div>'; return;
   }
@@ -1033,7 +1173,7 @@ async function loadPayroll() {
   const noWage = p => !(p.wageWeekday || p.wageSat || p.wageSunHol);
   const cards = d.payroll.map(p => `
     <div style="border:1px solid #eee;border-radius:12px;padding:14px;margin-bottom:12px;">
-      <div style="font-weight:bold;font-size:15px;margin-bottom:8px;">${p.name}</div>
+      <div style="font-weight:bold;font-size:15px;margin-bottom:8px;">${tcEsc_(p.name)}</div>
       ${noWage(p) ? '<div style="font-size:12px;color:#ef6c00;margin-bottom:8px;">⚠ 時給が未設定です（「⚙社員」タブで設定）</div>' : ''}
       <div style="display:flex;gap:10px;">
         <div style="flex:1;background:#f5f7fa;border-radius:10px;padding:10px;text-align:center;">
@@ -1050,12 +1190,12 @@ async function loadPayroll() {
         <div style="flex:1;text-align:center;font-size:12px;color:#555;">見込 <b style="color:#1565C0;">${yen(p.netProjectedPay)}</b></div>
       </div>` : ''}
       ${p.monthlyTarget ? `<div style="margin-top:8px;font-size:12px;color:#5D4037;background:#FFF8E1;border-radius:8px;padding:8px 10px;">
-        🎯 目標¥${p.monthlyTarget.toLocaleString('ja-JP')}（本人設定）：${p.goalAchieved ? '<b style="color:#2E7D32;">達成！</b>' : (p.daysToGoal ? 'あと<b>'+p.daysToGoal+'日</b>で達成予定' : '—')}${(!p.goalAchieved && p.goalWillAchieve) ? '・このままなら達成見込み' : ''}
+        🎯 目標${yen(p.monthlyTarget)}（本人設定）：${p.goalAchieved ? '<b style="color:#2E7D32;">達成！</b>' : (p.daysToGoal ? 'あと<b>'+tcEsc_(p.daysToGoal)+'日</b>で達成予定' : '—')}${(!p.goalAchieved && p.goalWillAchieve) ? '・このままなら達成見込み' : ''}
       </div>` : ''}
       <div style="font-size:11px;color:#999;margin-top:8px;line-height:1.6;">
-        勤務 <b>${p.totalHours}h</b>（平日${p.hoursWeekday}／土${p.hoursSat}／日祝${p.hoursSunHol}h）
-        ・出勤${p.workedDays}日／予定${p.plannedWorkDays}日<br>
-        時給 平日¥${(p.wageWeekday||0).toLocaleString('ja-JP')}／土¥${(p.wageSat||0).toLocaleString('ja-JP')}／日祝¥${(p.wageSunHol||0).toLocaleString('ja-JP')}
+        勤務 <b>${tcEsc_(p.totalHours)}h</b>（平日${tcEsc_(p.hoursWeekday)}／土${tcEsc_(p.hoursSat)}／日祝${tcEsc_(p.hoursSunHol)}h）
+        ・出勤${tcEsc_(p.workedDays)}日／予定${tcEsc_(p.plannedWorkDays)}日<br>
+        時給 平日${yen(p.wageWeekday)}／土${yen(p.wageSat)}／日祝${yen(p.wageSunHol)}
       </div>
     </div>`).join('');
   document.getElementById('payTable').innerHTML = cards;
@@ -1082,36 +1222,36 @@ function renderEmpSettings() {
       (e.hasLineId ? '<span style="font-size:11px;color:#2E7D32;">✅ スマホ紐付け済</span>'
                    : '<span style="font-size:11px;color:#ef6c00;">⏳ 未紐付け（本人が打刻を開くと登録）</span>');
     const retireBtn = e.isAdmin ? '' :
-      `<button onclick="retireEmployee('${e.id}','${e.name}')" style="background:#fff;border:1px solid #e57373;color:#c62828;border-radius:6px;padding:6px 12px;font-size:12px;cursor:pointer;">退職</button>`;
+      `<button data-retire="${tcEsc_(e.id)}" data-name="${tcEsc_(e.name)}" style="background:#fff;border:1px solid #e57373;color:#c62828;border-radius:6px;padding:6px 12px;font-size:12px;cursor:pointer;">退職</button>`;
     const targetLine = (e.empType === 'パート' && e.monthlyTarget) ? `
-        <div style="font-size:11px;color:#999;margin-top:8px;">本人設定の月額目標：<b style="color:#1565C0;">¥${(e.monthlyTarget).toLocaleString('ja-JP')}</b></div>` : '';
+        <div style="font-size:11px;color:#999;margin-top:8px;">本人設定の月額目標：<b style="color:#1565C0;">¥${(Number(e.monthlyTarget) || 0).toLocaleString('ja-JP')}</b></div>` : '';
     const wageBlock = (e.empType === 'パート') ? `
       <div style="margin-top:10px;padding-top:10px;border-top:1px dashed #eee;">
         <div style="font-size:12px;color:#777;margin-bottom:4px;">時給（円）</div>
         <div style="display:flex;gap:6px;">
           <div style="flex:1;"><label style="font-size:11px;color:#999;">平日</label>
-            <input type="number" id="wj_${e.id}" value="${e.wageWeekday||0}" min="0" step="10" onchange="saveEmpWage('${e.id}')" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
+            <input type="number" id="wj_${tcEsc_(e.id)}" data-wage="${tcEsc_(e.id)}" value="${tcEsc_(e.wageWeekday||0)}" min="0" step="10" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
           <div style="flex:1;"><label style="font-size:11px;color:#999;">土曜</label>
-            <input type="number" id="wk_${e.id}" value="${e.wageSat||0}" min="0" step="10" onchange="saveEmpWage('${e.id}')" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
+            <input type="number" id="wk_${tcEsc_(e.id)}" data-wage="${tcEsc_(e.id)}" value="${tcEsc_(e.wageSat||0)}" min="0" step="10" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
           <div style="flex:1;"><label style="font-size:11px;color:#999;">日祝</label>
-            <input type="number" id="wl_${e.id}" value="${e.wageSunHol||0}" min="0" step="10" onchange="saveEmpWage('${e.id}')" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
+            <input type="number" id="wl_${tcEsc_(e.id)}" data-wage="${tcEsc_(e.id)}" value="${tcEsc_(e.wageSunHol||0)}" min="0" step="10" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
         </div>
         <div style="margin-top:8px;display:flex;gap:6px;">
           <div style="flex:1;"><label style="font-size:11px;color:#999;">固定控除額（円・社保など）</label>
-            <input type="number" id="wf_${e.id}" value="${e.fixedDeduct||0}" min="0" step="100" onchange="saveEmpWage('${e.id}')" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
+            <input type="number" id="wf_${tcEsc_(e.id)}" data-wage="${tcEsc_(e.id)}" value="${tcEsc_(e.fixedDeduct||0)}" min="0" step="100" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
           <div style="width:110px;"><label style="font-size:11px;color:#999;">控除率（％・雇用保険等）</label>
-            <input type="number" id="wr_${e.id}" value="${e.deductRate||0}" min="0" max="100" step="0.1" onchange="saveEmpWage('${e.id}')" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
+            <input type="number" id="wr_${tcEsc_(e.id)}" data-wage="${tcEsc_(e.id)}" value="${tcEsc_(e.deductRate||0)}" min="0" max="100" step="0.1" style="width:100%;padding:6px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;"></div>
         </div>
         <div style="font-size:10px;color:#aaa;line-height:1.5;margin-top:4px;">手取り目安 ＝ 額面 − 固定控除額（社保）− 額面×控除率（雇用保険0.6%等）</div>${targetLine}
       </div>` : '';
     return `
     <div style="border:1px solid #eee;border-radius:10px;padding:14px;margin-bottom:10px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <div style="font-weight:bold;">${e.name}${e.isAdmin ? '（役員）' : ''}</div>
+        <div style="font-weight:bold;">${tcEsc_(e.name)}${e.isAdmin ? '（役員）' : ''}</div>
         ${retireBtn}
       </div>
       <label style="font-size:12px;color:#777;">雇用形態</label>
-      <select id="et_${e.id}" onchange="saveEmpType('${e.id}')" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px;">
+      <select id="et_${tcEsc_(e.id)}" data-et="${tcEsc_(e.id)}" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px;">
         <option value="正社員" ${e.empType==='正社員'?'selected':''}>正社員</option>
         <option value="正社員（サポート）" ${e.empType==='正社員（サポート）'?'selected':''}>正社員（サポート）</option>
         <option value="パート" ${e.empType==='パート'?'selected':''}>パート</option>
@@ -1127,8 +1267,8 @@ function renderEmpSettings() {
     ? '<div style="color:#999;font-size:13px;">退職者はいません</div>'
     : retired.map(e => `
       <div style="display:flex;justify-content:space-between;align-items:center;border:1px solid #eee;border-radius:10px;padding:12px 14px;margin-bottom:8px;color:#888;">
-        <div>${e.name}</div>
-        <button onclick="reactivateEmployee('${e.id}','${e.name}')" style="background:#fff;border:1px solid #90A4AE;color:#546E7A;border-radius:6px;padding:6px 12px;font-size:12px;cursor:pointer;">復帰</button>
+        <div>${tcEsc_(e.name)}</div>
+        <button data-react="${tcEsc_(e.id)}" data-name="${tcEsc_(e.name)}" style="background:#fff;border:1px solid #90A4AE;color:#546E7A;border-radius:6px;padding:6px 12px;font-size:12px;cursor:pointer;">復帰</button>
       </div>`).join('');
 }
 
@@ -1230,27 +1370,75 @@ async function saveEmpWage(empId) {
 // ============================================================
 let kYear = null, kMonth = null, kData = null, kWorking = {};
 
+// 管理画面の通信は全部ここを通る。
+// サーバーに断られた（tcDenied_）ら、控え・覚えている中身・表示を消して拒否画面にし、呼んだ側へは返さない
+// （呼んだ側が古い中身で続きを描かないように、返事を待ったままにする。拒否画面は開き直すまでそのまま）
+const TC_NEVER_ = () => new Promise(() => {});
 async function api(payload) {
+  await tcReady;   // LINE の確認が済むまで送らない
+  if (tcOut) return TC_NEVER_();   // 断られた後は送らない
   const res = await fetch(GAS_URL, {
     method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: gasBody_(Object.assign({ userId }, payload))
   });
-  return res.json();
+  const d = await res.json();
+  if (tcOut) return TC_NEVER_();   // 断られた後に届いた返事は使わない
+  if (tcDenied_(d)) { adminKick_(d.message); return TC_NEVER_(); }
+  return d;
 }
 
+// kStale：画面の中身が「最新を読めた」ものでない間は true（読み直し中・読み直しに失敗した後も true のまま）。
+// true の間は、ますを押せない・保存と取り込みができない（古い中身で保存しないため）
+let kSeq = 0, kBusy = false, kLoadedAt = 0, kStale = true, kSaving = false, kFailShown = false;   // kFailShown：読み込みの知らせを出している（読めたら消す）
+function kLocked_() {
+  return !kData || kStale || kBusy || kSaving || Number(kData.year) !== kYear || Number(kData.month) !== kMonth;
+}
+function kLockView_() {   // 押せない間は、ますを薄くして受け付けない
+  const g = document.getElementById('kCalendar'), on = kLocked_();
+  g.style.opacity = on ? '.55' : ''; g.style.pointerEvents = on ? 'none' : '';
+}
+// 読み込めなかった時：エラーと「読み直す」ボタンを出す（保存はできないまま）
+function kFail_(text) {
+  showKMsg('error', text + ' 保存はできません。');
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = '🔄 読み直す';
+  b.style.cssText = 'display:block;margin-top:8px;padding:8px 14px;border:1px solid #c00;background:#fff;color:#c00;border-radius:8px;font-size:14px;';
+  b.addEventListener('click', () => { showKMsg('info', '読み込み中です…'); kFailShown = true; loadKoukyuu(); });
+  document.getElementById('kMsg').appendChild(b);
+  kFailShown = true;
+}
+// 読めたら true。通信エラー・断られた時はエラーと「読み直す」を出して false（エラーは外へ投げない）
 async function loadKoukyuu() {
+  const my = ++kSeq;
   if (kYear == null) { const n = new Date(); kYear = n.getFullYear(); kMonth = n.getMonth() + 1; }
-  const data = await api({ type: 'get_koukyuu_admin', year: kYear, month: kMonth });
-  if (!data.success) { showKMsg('error', data.message); return; }
+  const y = kYear, m = kMonth;
+  kBusy = true; kStale = true;
+  kLockView_();
+  let data = null, failed = false;
+  try {
+    data = await api({ type: 'get_koukyuu_admin', year: y, month: m });
+  } catch (e) { failed = true; }
+  if (my !== kSeq) return false;   // 読込中に月が変わった・読み直したら破棄
+  kBusy = false;
+  if (failed || !data || !data.success) {
+    kLockView_();
+    kFail_(failed || !data ? y + '年' + m + '月の公休を読み込めませんでした（通信エラー）。' : String(data.message || '読み込めませんでした。'));
+    return false;
+  }
   kData = data;
+  kLoadedAt = Date.now();
+  kStale = false;
   const sel = document.getElementById('kEmployee');
   const prev = sel.value;
-  sel.innerHTML = data.employees.map(e => `<option value="${e.id}">${e.name}</option>`).join('');
+  sel.innerHTML = data.employees.map(e => `<option value="${tcEsc_(e.id)}">${tcEsc_(e.name)}</option>`).join('');
   if (prev && data.employees.some(e => e.id === prev)) sel.value = prev;
   kWorking = {};  // empId -> Map(ds -> '全休'|'午前'|'午後')
   data.employees.forEach(e => { kWorking[e.id] = new Map((data.koukyuu[e.id] || []).map(x => [x.d, x.h || '全休'])); });
   document.getElementById('kMonthLabel').textContent = kYear + '年 ' + kMonth + '月';
   renderKoukyuuCalendar();
+  kLockView_();
+  if (kFailShown) { document.getElementById('kMsg').style.display = 'none'; kFailShown = false; }   // 前の「読み込めませんでした」を消す
+  return true;
 }
 
 function koukyuuMonth(delta) {
@@ -1336,6 +1524,7 @@ function renderKoukyuuCalendar() {
 
 // タップで 出勤 → 全休 → 午前 → 午後 → 出勤 を循環
 function toggleKoukyuu(ds) {
+  if (kLocked_()) return;   // 読み直し中・読み直せていない間・保存中は押せない
   const empId = document.getElementById('kEmployee').value;
   const map = kWorking[empId];
   if (!map) return;
@@ -1347,24 +1536,51 @@ function toggleKoukyuu(ds) {
   renderKoukyuuCalendar();
 }
 
+// 最新を読めていない間（読み込み中・読み直しに失敗した後・保存中・月が違う間）は保存・取り込みをしない
+function kNotReady_() {
+  if (!kLocked_()) return false;
+  if (kStale && !kBusy && !kSaving) kFail_('最新の内容を読み込めていません。');
+  else showKMsg('info', kSaving ? '保存中です。少し待ってください' : '読み込み中です。少し待ってからもう一度押してください');
+  return true;
+}
+
 async function saveKoukyuuChanges() {
+  if (kNotReady_()) return;
   const empId = document.getElementById('kEmployee').value;
   if (!empId) return;
   const dates = Array.from(kWorking[empId] || new Map()).map(([d, h]) => ({ d, h })).sort((a, b) => a.d < b.d ? -1 : 1);
+  // 読んだ時の「その月の行の印」を付けて送る。その間にほかの変更が入っていたら、サーバーが何も書かずに断る（古いサーバーは印を見ない）
+  const mark = (kData.marks && typeof kData.marks[empId] === 'string') ? kData.marks[empId] : undefined;
+  const pick = () => { const s = document.getElementById('kEmployee'); if (s && Array.from(s.options).some(o => o.value === empId)) { s.value = empId; renderKoukyuuCalendar(); } };
+  kSaving = true; kLockView_();
   showKMsg('info', '保存中...');
-  const data = await api({ type: 'save_koukyuu', employeeId: empId, dates, year: kYear, month: kMonth });
+  let data = null;
+  try {
+    data = await api({ type: 'save_koukyuu', employeeId: empId, dates, year: kYear, month: kMonth, mark });
+  } catch (e) { data = null; }
+  kSaving = false; kLockView_();
+  if (!data) {
+    // 保存できたか分からない：最新を読み直す（読めなければ保存できないまま）
+    if (await loadKoukyuu()) { pick(); showKMsg('error', '通信エラーが発生しました。最新の内容を読み直しましたので、保存できているか確かめてください。'); }
+    return;
+  }
   if (data.success) {
-    showKMsg('success', '保存しました（公休 ' + data.count + '件）');
     // 保存でこの社員・この月の希望行は消える → 未反映一覧と画面の紫枠を最新化
-    await loadKoukyuu();
-    const sel2 = document.getElementById('kEmployee');
-    if (sel2 && Array.from(sel2.options).some(o => o.value === empId)) { sel2.value = empId; renderKoukyuuCalendar(); }
+    const ok = await loadKoukyuu();
+    if (ok) { pick(); showKMsg('success', '保存しました（公休 ' + data.count + '件）'); }
+    else kFail_('保存はできました（公休 ' + data.count + '件）。ただし、そのあとの読み込みに失敗しました。');
+    await loadPendingKibou();
+  }
+  else if (data.conflict) {
+    // ほかの変更が入っていた：何も保存されていない。最新を読み直す（読めなければ保存できないまま）
+    if (await loadKoukyuu()) { pick(); showKMsg('error', data.message); }
     await loadPendingKibou();
   }
   else showKMsg('error', data.message);
 }
 
 function showKMsg(type, text) {
+  kFailShown = false;
   const el = document.getElementById('kMsg');
   el.className = 'msg ' + type;
   el.textContent = text;
@@ -1376,7 +1592,32 @@ function showKMsg(type, text) {
 // ============================================================
 let aeData = null;        // { employees:[...] } 社員リスト（役員除く）
 let aeRecords = {};       // 'yyyy/MM/dd' -> {clockIn, clockOut, hours, note}
-let aeLoadedKey = '';     // 直近で読み込んだ「社員_年月」キー（重複読込防止）
+let aeMarks = null;       // 'yyyy/MM/dd' -> 読んだ時のその日の印（サーバーが印を返さない版なら null）
+let aeMarkNone = '';      // 行が無い日の印
+let aeLoadedKey = '';     // 読み込みが済んでいる「社員_年_月」（読めていなければ ''）
+let aeSeq = 0;            // 読み込みの連番（古い返事を捨てる）
+let aeLoading = false;    // 読み込み中
+let aeTarget = '';        // フォームに出ている中身の対象「社員|日付」（読み込みが成功した時だけ入る）
+let aeSaving = false;     // 保存中（二度押しを止める）
+
+// フォームを空にして保存を押せなくする（社員・日付を変えた直後、読み込み中、失敗した後）
+function aeLock_(text) {
+  aeTarget = '';
+  ['aeIn', 'aeOut'].forEach(id => { const el = document.getElementById(id); el.value = ''; el.disabled = true; });
+  document.getElementById('aeSaveBtn').disabled = true;
+  document.getElementById('aeExisting').textContent = text || '';
+}
+// 読み込めなかった時：押せないまま、読み直せる案内を出す
+function aeFail_(text) {
+  aeLock_('');
+  aeShowMsg('error', text + ' 保存はできません。「読み直す」を押してください。');
+  const ex = document.getElementById('aeExisting');
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = '🔄 読み直す';
+  b.style.cssText = 'padding:8px 14px;border:1px solid #c00;background:#fff;color:#c00;border-radius:8px;font-size:14px;';
+  b.addEventListener('click', () => { document.getElementById('aeMsg').style.display = 'none'; aeLoadMonth(); });
+  ex.appendChild(b);
+}
 
 async function loadAttEdit() {
   // 打刻対象の社員（役員除く）を選択肢に
@@ -1384,7 +1625,7 @@ async function loadAttEdit() {
   if (!d.success) { aeShowMsg('error', d.message); return; }
   aeData = d.employees.filter(e => !e.isAdmin);
   const sel = document.getElementById('aeEmployee');
-  sel.innerHTML = aeData.map(e => `<option value="${e.id}">${e.name}</option>`).join('');
+  sel.innerHTML = aeData.map(e => `<option value="${tcEsc_(e.id)}">${tcEsc_(e.name)}</option>`).join('');
   // 日付の初期値＝今日
   const n = new Date();
   document.getElementById('aeDate').value =
@@ -1392,48 +1633,67 @@ async function loadAttEdit() {
   await aeLoadMonth();
 }
 
-// 選択中の社員・選択中の月の打刻記録を取得してキャッシュ
+// 選択中の社員・選択中の月の打刻記録を読む。読めた時だけフォームに入れて保存を押せるようにする
 async function aeLoadMonth() {
+  const my = ++aeSeq;
   const empId = document.getElementById('aeEmployee').value;
   const dv = document.getElementById('aeDate').value; // yyyy-MM-dd
-  if (!empId || !dv) return;
+  aeLoadedKey = '';
+  if (!empId || !dv) { aeLoading = false; aeLock_('社員と日付を選んでください'); return; }
+  aeLoading = true;
+  aeLock_('読み込み中...');
   const [y, m] = dv.split('-').map(Number);
   const key = empId + '_' + y + '_' + m;
-  aeLoadedKey = key;
-  const d = await api({ type: 'get_attendance_admin', employeeId: empId, year: y, month: m });
-  if (!d.success) { aeShowMsg('error', d.message); return; }
-  if (aeLoadedKey !== key) return; // 読込中に切替わったら破棄
+  let d = null;
+  try {
+    d = await api({ type: 'get_attendance_admin', employeeId: empId, year: y, month: m });
+  } catch (e) { d = null; }
+  if (my !== aeSeq) return;   // 読込中に社員・日付が変わった／読み直した：古い返事は捨てる
+  aeLoading = false;
+  if (!d) { aeFail_('通信エラーで読み込めませんでした。'); return; }
+  if (!d.success) { aeFail_(String(d.message || '読み込めませんでした。')); return; }
   aeRecords = d.records || {};
+  aeMarks = (d.marks && typeof d.marks === 'object' && typeof d.markNone === 'string' && d.markNone) ? d.marks : null;
+  aeMarkNone = aeMarks ? d.markNone : '';
+  aeLoadedKey = key;
   aeFillFromRecord();
 }
 
 // 選択中の日付の既存記録をフォームに反映
 function aeFillFromRecord() {
   const dv = document.getElementById('aeDate').value; // yyyy-MM-dd
-  if (!dv) return;
-  // キャッシュは社員・月単位。月をまたいだら読み直し
   const empId = document.getElementById('aeEmployee').value;
+  if (!dv || !empId) { aeSeq++; aeLoading = false; aeLock_('社員と日付を選んでください'); return; }
+  // キャッシュは社員・月単位。月をまたいだら・読み込み中に日付を変えたら読み直し
   const [y, m] = dv.split('-').map(Number);
-  if (aeLoadedKey !== empId + '_' + y + '_' + m) { aeLoadMonth(); return; }
+  if (aeLoading || aeLoadedKey !== empId + '_' + y + '_' + m) { aeLoadMonth(); return; }
 
   const ds = dv.replace(/-/g, '/'); // yyyy/MM/dd
   const rec = aeRecords[ds];
-  document.getElementById('aeIn').value  = rec ? (rec.clockIn  || '') : '';
-  document.getElementById('aeOut').value = rec ? (rec.clockOut || '') : '';
+  const fIn = document.getElementById('aeIn'), fOut = document.getElementById('aeOut');
+  fIn.value  = rec ? (rec.clockIn  || '') : '';
+  fOut.value = rec ? (rec.clockOut || '') : '';
   const ex = document.getElementById('aeExisting');
   if (rec) {
-    ex.innerHTML = '既存記録：出勤 ' + (rec.clockIn || '—') + ' / 退勤 ' + (rec.clockOut || '—') +
-      (rec.hours !== '' ? ' / ' + rec.hours + 'h' : '') +
-      (rec.note ? '<br><span style="color:#999;">備考：' + rec.note + '</span>' : '');
+    ex.innerHTML = '既存記録：出勤 ' + tcEsc_(rec.clockIn || '—') + ' / 退勤 ' + tcEsc_(rec.clockOut || '—') +
+      (rec.hours !== '' ? ' / ' + tcEsc_(rec.hours) + 'h' : '') +
+      (rec.note ? '<br><span style="color:#999;">備考：' + tcEsc_(rec.note) + '</span>' : '');
   } else {
     ex.textContent = 'この日の記録はまだありません（新規登録になります）';
   }
+  // この対象の読み込みが成功した時だけ、入力と保存ができる
+  aeTarget = empId + '|' + dv;
+  fIn.disabled = false; fOut.disabled = false;
+  document.getElementById('aeSaveBtn').disabled = aeSaving;
 }
 
 async function aeSave() {
+  if (aeSaving) return;   // 保存中の二度押し
   const empId = document.getElementById('aeEmployee').value;
   const dv    = document.getElementById('aeDate').value;
   if (!empId || !dv) { aeShowMsg('error', '社員と日付を選んでください'); return; }
+  // フォームの中身が、いま選んでいる社員・日付のものと分かっている時だけ保存する
+  if (aeLoading || aeTarget !== empId + '|' + dv) { aeShowMsg('info', 'この社員・日付の読み込みが済んでいません。少し待つか「読み直す」を押してください'); return; }
   const clockIn  = document.getElementById('aeIn').value;
   const clockOut = document.getElementById('aeOut').value;
   const name = (aeData.find(e => e.id === empId) || {}).name || '';
@@ -1441,9 +1701,32 @@ async function aeSave() {
   if (!clockIn && !clockOut) {
     if (!confirm(name + ' さんの ' + dv + ' の勤怠記録を削除します。よろしいですか？')) return;
   }
+  aeSaving = true;
+  document.getElementById('aeSaveBtn').disabled = true;
   aeShowMsg('info', '保存中...');
-  const d = await api({ type: 'save_attendance_admin', employeeId: empId, date: dv, clockIn, clockOut });
-  if (!d.success) { aeShowMsg('error', d.message); return; }
+  let d = null;
+  try {
+    // 読んだ時のその日の印を添える（その後に本人の打刻・別の管理者の修正が入っていたら、サーバーが何も書かずに断る）
+    const ds = dv.replace(/-/g, '/');
+    const mark = aeMarks ? (typeof aeMarks[ds] === 'string' && aeMarks[ds] ? aeMarks[ds] : aeMarkNone) : '';
+    d = await api(Object.assign({ type: 'save_attendance_admin', employeeId: empId, date: dv, clockIn, clockOut }, mark ? { mark } : {}));
+  } catch (e) { d = null; }
+  aeSaving = false;
+  if (!d) {
+    aeShowMsg('error', '通信エラーが発生しました。保存できたか確かめるため読み直します。');
+    await aeLoadMonth();
+    return;
+  }
+  if (!d.success && d.conflict) {   // 読んだ後にほかの変更が入っていた：何も書かれていない。最新を読み直して出す
+    aeShowMsg('error', d.message || 'ほかの変更が入りました。最新の内容を確かめてからもう一度保存してください。');
+    await aeLoadMonth();
+    return;
+  }
+  if (!d.success) {
+    aeShowMsg('error', d.message);
+    document.getElementById('aeSaveBtn').disabled = (aeLoading || !aeTarget);
+    return;
+  }
   if (d.deleted)      aeShowMsg('success', '✅ ' + d.name + ' ' + d.date + ' の記録を削除しました');
   else                aeShowMsg('success', '✅ ' + d.name + ' ' + d.date + ' を保存しました（出勤 ' + (d.clockIn || '—') + ' / 退勤 ' + (d.clockOut || '—') + (d.hours !== '' ? ' / ' + d.hours + 'h' : '') + '）');
   // キャッシュを更新して再表示
@@ -1462,17 +1745,28 @@ function aeShowMsg(type, text) {
 // 月次一覧（全社員 × 1ヶ月・付け忘れ可視化）
 // ============================================================
 let ovY = null, ovM = null, ovLoadedKey = '';
+let ovSeq = 0;   // 読み込みの連番（月を変えて同じ月に戻った時も、古い返事を捨てる）
 const OV_MARK = { done:'出', no_out:'⚠', missing:'×', koukyuu:'休', tenkyuu:'店', leave:'有', none:'' };
 
 async function loadOverview() {
   if (ovY == null) { const n = new Date(); ovY = n.getFullYear(); ovM = n.getMonth() + 1; }
+  const my = ++ovSeq;
   const key = ovY + '_' + ovM;
   ovLoadedKey = key;
   document.getElementById('ovMonthLabel').textContent = ovY + '年 ' + ovM + '月';
   document.getElementById('ovGrid').innerHTML = '<div style="padding:20px;color:#999;font-size:13px;">読み込み中...</div>';
-  const d = await api({ type: 'get_month_overview', year: ovY, month: ovM });
-  if (ovLoadedKey !== key) return; // 読込中に月が変わったら破棄
-  if (!d.success) { document.getElementById('ovGrid').innerHTML = '<div style="padding:20px;color:#c00;">' + (d.message || 'エラー') + '</div>'; return; }
+  let d = null;
+  try {
+    d = await api({ type: 'get_month_overview', year: ovY, month: ovM });
+  } catch (e) { d = null; }
+  if (my !== ovSeq) return; // 後から別の読み込みが始まった（月を変えた・同じ月に戻った・読み直した）：成功でも失敗でも古い返事は捨てる
+  if (!d) {   // 通信エラー（先読みでも）：空のままにせず、エラーと読み直しのボタンを出す。次にタブを開いた時も読み直す
+    ovLoadedKey = '';
+    document.getElementById('ovGrid').innerHTML = '<div style="padding:20px;color:#c00;font-size:13px;">通信エラーで読み込めませんでした。<br><button type="button" onclick="loadOverview()" style="margin-top:10px;padding:8px 14px;border:1px solid #c00;background:#fff;color:#c00;border-radius:8px;font-size:14px;">🔄 読み直す</button></div>';
+    return;
+  }
+  if (!d.success) { document.getElementById('ovGrid').innerHTML = '<div style="padding:20px;color:#c00;">' + tcEsc_(d.message || 'エラー') + '</div>'; return; }
+  ovLoadedAt = Date.now();
   renderOverview(d);
 }
 
@@ -1501,13 +1795,13 @@ function renderOverview(d) {
   let body = '';
   d.employees.forEach(e => {
     const alert = (e.noOut + e.missing) > 0
-      ? '<span class="ov-alert">' + (e.noOut ? '⚠' + e.noOut : '') + (e.missing ? ' ×' + e.missing : '') + '</span>' : '';
-    let row = '<td class="ov-name">' + e.name + alert + '</td>';
+      ? '<span class="ov-alert">' + (e.noOut ? '⚠' + tcEsc_(e.noOut) : '') + (e.missing ? ' ×' + tcEsc_(e.missing) : '') + '</span>' : '';
+    let row = '<td class="ov-name">' + tcEsc_(e.name) + alert + '</td>';
     e.days.forEach(day => {
       const todayCls = day.d === todayDay ? ' col-today' : '';
-      const half = day.half ? '<span class="ov-half">' + day.half + '</span>' : '';
+      const half = day.half ? '<span class="ov-half">' + tcEsc_(day.half) + '</span>' : '';
       row += '<td class="' + todayCls + '">' +
-        '<div class="ov-cell ov-' + day.st + '" onclick="ovJumpToEdit(\'' + e.id + '\',' + day.d + ')">' +
+        '<div class="ov-cell ov-' + tcEsc_(day.st) + '" data-emp="' + tcEsc_(e.id) + '" data-day="' + tcEsc_(day.d) + '">' +
         (OV_MARK[day.st] || '') + half + '</div></td>';
     });
     body += '<tr>' + row + '</tr>';
@@ -1532,6 +1826,7 @@ async function ovJumpToEdit(empId, dayNum) {
 function activateTab(name) {
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+  if (name === 'koukyuu') kOpened = true;   // 開いた後は読み直さない（直している途中の内容を消さない）
   const panel = document.getElementById('tab-' + name);
   if (panel) panel.classList.add('active');
   document.querySelectorAll('.tab').forEach(t => {
@@ -1545,26 +1840,57 @@ function switchTab(name) {
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
   event.target.classList.add('active');
   document.getElementById('tab-' + name).classList.add('active');
-  if (name === 'koukyuu' && !kData) loadKoukyuu();
+  // 公休：はじめて開く時は、先読みが済んでいても必ず読み直す（古い中身で保存しないため。読み直しが済むまで、ますと保存は押せない）。
+  // ちょうど読み込みの最中ならそれを待つ。前に読み込めなかった時は、開くたびに読み直す
+  if (name === 'koukyuu' && !kBusy && (!kOpened || kStale)) loadKoukyuu();
+  if (name === 'koukyuu') kOpened = true;
   if (name === 'payroll') {
     if (!payYear) payMonthInit();
     updatePayMonthLabels();
   }
   if (name === 'empset' && !empSetData) loadEmpSettings();
   if (name === 'attedit' && !aeData) loadAttEdit();
-  if (name === 'overview' && !ovLoadedKey) loadOverview();
+  if (name === 'overview' && (!ovLoadedKey || (!ovOpened && ovLoadedAt && Date.now() - ovLoadedAt > 60000))) loadOverview();
+  if (name === 'overview') ovOpened = true;
 }
 
-// LIFF初期化 → 本人のUserID取得 → ダッシュボード読み込み（管理者判定はサーバー側）
+// 開いたあと、よく使う「公休」「月次」を裏で1つずつ先に読んでおく（タブを押したらすぐ出る）
+let kOpened = false, ovOpened = false, ovLoadedAt = 0;
+async function prefetchTabs_() {
+  // どちらも通信エラーは中で受けて、タブにエラーと「読み直す」を出す（開いているタブが空のままにならない）
+  try { if (!kData && !kBusy) await loadKoukyuu(); } catch (e) { /* タブを押した時に読む */ }
+  try { if (!ovLoadedKey) await loadOverview(); } catch (e) { if (!ovLoadedAt) ovLoadedKey = ''; }
+}
+
+// サーバー・控えから来た値は onclick の文字に入れず、data 属性から読む（2026-12-17）
+function tcOn_(id, type, selector, fn) {
+  const root = document.getElementById(id);
+  if (!root) return;
+  root.addEventListener(type, ev => {
+    const t = ev.target && ev.target.closest ? ev.target.closest(selector) : null;
+    if (t && root.contains(t)) fn(t, ev);
+  });
+}
+tcOn_('pkAlert', 'click', '.pk-row', t => pkJump(t.dataset.emp, Number(t.dataset.y), Number(t.dataset.m)));
+tcOn_('pendingLeaveList', 'click', '.btn-approve', t => approveLeave(t.closest('.leave-card').dataset.id, t));
+tcOn_('pendingLeaveList', 'click', '.btn-reject', t => rejectLeave(t.closest('.leave-card').dataset.id, t));
+tcOn_('balTable', 'click', 'tr[data-emp]', t => toggleLeaveDetail(t.dataset.emp, t.dataset.name));
+tcOn_('empSetList', 'click', 'button[data-retire]', t => retireEmployee(t.dataset.retire, t.dataset.name));
+tcOn_('empSetList', 'change', 'select[data-et]', t => saveEmpType(t.dataset.et));
+tcOn_('empSetList', 'change', 'input[data-wage]', t => saveEmpWage(t.dataset.wage));
+tcOn_('empRetiredList', 'click', 'button[data-react]', t => reactivateEmployee(t.dataset.react, t.dataset.name));
+tcOn_('ovGrid', 'click', '.ov-cell[data-emp]', t => ovJumpToEdit(t.dataset.emp, Number(t.dataset.day)));
+
+// LIFF初期化 → 本人の確認 → ダッシュボード読み込み（管理者判定はサーバー側。サーバーの返事が来るまで個人の情報は出さない）
 (async () => {
   try {
-    await liff.init({ liffId: LIFF_ID });
-    if (!liff.isLoggedIn()) { liff.login(); return; }
-    const profile = await liff.getProfile();
-    userId = profile.userId;
-    await loadDashboard();
+    if (!await tcBoot_()) return;   // ここまでは枠と「読み込み中」だけ
+    await loadDashboard();          // 管理者と確かめられた返事で、はじめて中身を出す
+    if (dashData && !tcOut) prefetchTabs_();
   } catch (e) {
     console.error('LIFF init error:', e);
+    dashSeq++;
+    document.getElementById('loadingWrap').style.display = 'none';
     document.getElementById('denyOverlay').style.display = 'flex';
     document.getElementById('denyMsg').textContent = 'LINEアプリ内から開いてください。';
   }

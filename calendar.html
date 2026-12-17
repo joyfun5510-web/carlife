@@ -4,7 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>出勤カレンダー</title>
-<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<link rel="preconnect" href="https://static.line-scdn.net">
+<link rel="preconnect" href="https://api.line.me" crossorigin>
+<link rel="preconnect" href="https://script.google.com" crossorigin>
+<link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js" defer></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -402,6 +406,136 @@ function liffAuth_() {
   return f;
 }
 function gasBody_(obj) { return JSON.stringify(Object.assign({}, obj, liffAuth_())); }
+
+// ============================================================
+// 前回の内容の控え（このスマホの中だけ・2026-12-17）
+// 控えを出すのは、LIFF の初期化が終わり、今の LINE の人が控えの持ち主と同じだと分かってから（それまでは枠と「読み込み中」だけ）。
+// 同じ人だと分かったら GAS の返事は待たずにすぐ出し、最新が届いたら入れ替える。
+// 券・位置情報・給与・理由の文は控えに入れない。LINE の人が変わったとき・断られたときは全画面の控えを捨てる。
+// 7日たった控えは使わない（月ごとの控えは月ごとの保存日時で見る。開いた時に全画面の期限切れも掃除する）
+// ============================================================
+const TC_PRE = 'cl_tc1_', TC_KEY = TC_PRE + 'calendar', TC_MAX_MS = 7 * 24 * 3600 * 1000;
+function tcMark_(id) {   // 同じ人かを見るだけの短い印（LINE ID そのものは控えに入れない）
+  let a = 0x811c9dc5, b = 5381; const s = 'cl|' + id;
+  for (let i = 0; i < s.length; i++) { a = Math.imul(a ^ s.charCodeAt(i), 16777619); b = (Math.imul(b, 33) + s.charCodeAt(i)) | 0; }
+  return (a >>> 0).toString(36) + '-' + (b >>> 0).toString(36);
+}
+// サーバーや控えから来た文字を画面（innerHTML・属性）へ入れる前に通す
+function tcEsc_(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function tcFresh_(t) { return typeof t === 'number' && t <= Date.now() + 60000 && Date.now() - t < TC_MAX_MS; }
+// 月ごとの控え（months: 'yyyy-m' -> { t, d }）から期限切れの月を外す。外したら true
+function tcPrune_(months) {
+  let cut = false;
+  if (months && typeof months === 'object') Object.keys(months).forEach(k => { if (!months[k] || !tcFresh_(months[k].t)) { delete months[k]; cut = true; } });
+  return cut;
+}
+// 月ごとの控えから1か月分を出す（期限切れなら捨てて null）
+function tcMonth_(months, key) {
+  const o = months && months[key];
+  if (o && tcFresh_(o.t) && o.d) return o;
+  if (o) delete months[key];
+  return null;
+}
+// 開いた時：全画面の控えのうち、期限切れ・形のおかしいものを消す（中身は出さない）
+function tcSweep_() {
+  try { localStorage.removeItem(TC_PRE + 'admin'); } catch (e) {}   // 管理画面の控えは持たない（前の版の残りを消す。中身は読まない）
+  try {
+    Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).forEach(k => {
+      let c = null;
+      try { c = JSON.parse(localStorage.getItem(k)); } catch (e) {}
+      if (!c || !c.d || typeof c.u !== 'string' || !tcFresh_(c.t)) { localStorage.removeItem(k); return; }
+      if (tcPrune_(c.d.months)) localStorage.setItem(k, JSON.stringify(c));
+    });
+  } catch (e) {}
+}
+tcSweep_();
+// この画面の控えを読む。LINE の確認が済み、持ち主が今の人と同じ時だけ返す
+function tcLoad_() {
+  if (!userId) return null;
+  try {
+    const c = JSON.parse(localStorage.getItem(TC_KEY) || 'null');
+    if (c && c.d && c.u === tcMark_(userId) && tcFresh_(c.t)) { tcPrune_(c.d.months); return c; }
+    if (c) localStorage.removeItem(TC_KEY);
+  } catch (e) {}
+  return null;
+}
+function tcSave_(d) {
+  if (!userId || tcOut) return;   // 断られた後は書かない
+  try { if (d) tcPrune_(d.months); localStorage.setItem(TC_KEY, JSON.stringify({ t: Date.now(), u: tcMark_(userId), d: d })); } catch (e) {}
+}
+function tcDrop_() {
+  try { Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+}
+// サーバーに「この人には出せない」と断られた返事か（退職・登録なし・管理者でない・本人確認ができない）。
+// 当てはまったら、どの API の返事でも全画面の控えと表示を消す。
+// 一時的なもの（通信エラー・「混み合っています」・LINE の本人確認につながらない・入力の誤り）は当てはまらない
+function tcDenied_(d) {
+  if (!d || d.success !== false) return false;
+  const m = typeof d.message === 'string' ? d.message : '';
+  if (d.notRegistered === true) return true;
+  if (d.authError === true) return m.indexOf('つながりませんでした') < 0;
+  return m === '管理者権限がありません' || m.indexOf('登録されていないアカウントです') === 0 || m === '社員情報が取得できませんでした';
+}
+// この画面の通信は全部ここを通す（2026-12-17 3回目の直し）。
+// 断られた返事（tcDenied_）は、月の切り替えの連番などで捨てられる前に、ここで受ける：
+// 全画面の控えを消し、画面ごとの tcKick_ が開いているもの（日付の詳細・給与カード等）も含めて表示を消す。
+// 1度断られたら（tcOut）、この画面ではもう送らない・遅れて届いた返事も使わない・控えも書かない（呼んだ側へは返さず待たせたままにする）
+let tcOut = false;
+const TC_NEVER_ = () => new Promise(() => {});
+async function tcPost_(obj) {
+  if (tcOut) return TC_NEVER_();
+  const res = await fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: gasBody_(obj) });
+  const d = await res.json();
+  if (tcOut) return TC_NEVER_();
+  if (tcDenied_(d)) {
+    tcDrop_();
+    let stay = false;
+    try { stay = tcKick_(d) === true; } catch (e) {}
+    if (!stay) { tcOut = true; return TC_NEVER_(); }   // stay は打刻の「まだ紐付けていない人」（登録の画面へ進む）だけ
+  }
+  return d;
+}
+// どの画面の控えでも、持ち主が id の人でないものが1つでもあれば、全画面の控えを捨てる
+function tcOwner_(id) {
+  try {
+    const mark = tcMark_(id);
+    const other = Object.keys(localStorage).filter(k => k.indexOf(TC_PRE) === 0).some(k => {
+      try { const c = JSON.parse(localStorage.getItem(k)); return !c || c.u !== mark; } catch (e) { return true; }
+    });
+    if (other) tcDrop_();
+  } catch (e) { tcDrop_(); }
+}
+// 画面の下の小さな知らせ（空なら消す）
+function tcNote_(text) {
+  let el = document.getElementById('tcNote');
+  if (!el) {
+    if (!text) return;
+    el = document.createElement('div'); el.id = 'tcNote';
+    el.style.cssText = 'position:fixed;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(38,50,56,.9);color:#fff;font-size:12px;padding:8px 14px;border-radius:16px;z-index:900;pointer-events:none;white-space:nowrap;';
+    document.body.appendChild(el);
+  }
+  el.textContent = text || ''; el.style.display = text ? 'block' : 'none';
+}
+function tcWhen_(t) { const d = new Date(t); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); }
+// LINE の確認が済むまで GAS への問い合わせを待たせる（確認の前に押された月送り・タブを、券なしで送らない）
+let tcReadyOk_; const tcReady = new Promise(r => { tcReadyOk_ = r; });
+// LIFF を始めて本人の userId を決める。控えの持ち主が違えば全画面の控えを捨てる。ログイン画面へ移るときは false。
+// 初期化に失敗した・本人が分からない時はエラーを投げる（呼んだ側は控えを出さずにエラーを出す）
+async function tcBoot_() {
+  if (document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
+  await liff.init({ liffId: LIFF_ID });
+  if (!liff.isLoggedIn()) { tcDrop_(); liff.login(); return false; }
+  let id = '';
+  try { const j = liff.getDecodedIDToken(); if (j && typeof j.sub === 'string') id = j.sub; } catch (e) {}
+  if (!id) id = (await liff.getProfile()).userId;
+  if (!id || typeof id !== 'string') throw new Error('LINE の本人確認ができませんでした');
+  tcOwner_(id);
+  userId = id;
+  tcReadyOk_();
+  return true;
+}
 const LIFF_ID = '2010271028-QX3EaKo3';
 let userId     = null;
 let myName     = '';
@@ -414,44 +548,90 @@ let myPay      = null;   // 直近の自分の給与データ（目標編集で�
 // ============================================================
 // カレンダー読み込み
 // ============================================================
+let calSeq = 0;
+let calStore = {};   // 'yyyy-m' -> { t, d }（前に見た月。LINE の確認が済んでから読む）
+const CAL_SPIN = '<div class="loading"><div class="spinner"></div><div style="margin-top:8px;font-size:13px;">読み込み中...</div></div>';
+function calKeep_(key, d) {
+  delete calStore[key]; calStore[key] = { t: Date.now(), d: d };
+  const ks = Object.keys(calStore); while (ks.length > 3) delete calStore[ks.shift()];
+  tcSave_({ months: calStore });
+}
+// 控えと、画面に出ている前回の内容を消す
+function calForget_() {
+  tcDrop_(); calStore = {}; calData = null; closeSheet(); tcNote_('');
+  document.getElementById('userName').textContent = '出勤カレンダー';
+  document.getElementById('calendarArea').innerHTML = CAL_SPIN;
+}
+// 給与カード・目標の保存で断られた時（退職など）：控えとカレンダー・給与カードを消して、断られた画面にする
+function calKick_(msg) {
+  calSeq++; paySeq++; calForget_(); myPay = null;
+  ['sheetDate', 'sheetContent'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });   // 閉じた日付の詳細の中身も消す
+  document.getElementById('payCard').innerHTML = '';
+  document.getElementById('pinOverlay').style.display = 'flex';
+  document.getElementById('pinError').textContent = msg || '読み込みに失敗しました';
+}
+function tcKick_(d) { calKick_(d.message); return false; }   // 断られた時（tcPost_ から呼ばれる）
 async function loadCalendar() {
-  document.getElementById('calendarArea').innerHTML =
-    '<div class="loading"><div class="spinner"></div><div style="margin-top:8px;font-size:13px;">読み込み中...</div></div>';
-
+  const my = ++calSeq, y = curYear, m = curMonth, key = y + '-' + m;
   const MONTHS = ['1月','2月','3月','4月','5月','6月','7月','8月','9月','10月','11月','12月'];
   document.getElementById('monthLabel').textContent = curYear + '年 ' + MONTHS[curMonth - 1];
 
+  let shown = false;
+  const old = tcMonth_(calStore, key);
+  if (old) {
+    try {
+      calData = old.d;
+      document.getElementById('userName').textContent = calData.name + ' さん';
+      renderCalendar(calData);
+      shown = true;
+      tcNote_('前回（' + tcWhen_(old.t) + '）の内容です。更新中…');
+    } catch (e) { delete calStore[key]; }
+  }
+  if (!shown) { tcNote_(''); document.getElementById('calendarArea').innerHTML = CAL_SPIN; }
+
   try {
-    const res  = await fetch(GAS_URL, {
-      method:  'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body:    gasBody_({ type: 'get_calendar', userId, year: curYear, month: curMonth })
-    });
-    calData = await res.json();
-    if (calData.success) {
+    await tcReady;
+    if (my !== calSeq) return;
+    const d = await tcPost_({ type: 'get_calendar', userId, year: y, month: m });   // 断られた時は tcPost_ の中で消す（連番より先）
+    if (my !== calSeq) return;   // 読込中に月が変わったら破棄
+    tcNote_('');
+    if (d.success) {
+      calData = d;
+      calKeep_(key, d);
       document.getElementById('pinOverlay').style.display = 'none';
       document.getElementById('userName').textContent = calData.name + ' さん';
       renderCalendar(calData);
+      calResheet_();
     } else {
+      calForget_();
       document.getElementById('pinOverlay').style.display = 'flex';
-      document.getElementById('pinError').textContent = calData.message || '読み込みに失敗しました';
+      document.getElementById('pinError').textContent = d.message || '読み込みに失敗しました';
     }
   } catch (e) {
-    document.getElementById('calendarArea').innerHTML = '<div class="loading">読み込みに失敗しました</div>';
+    if (my !== calSeq) return;
+    if (shown && calData) tcNote_('⚠️ 更新できませんでした（前回の内容です）');
+    else { tcNote_(''); document.getElementById('calendarArea').innerHTML = '<div class="loading">読み込みに失敗しました</div>'; }
   }
+}
+
+// 日付の詳細を開いたまま最新が届いたら、詳細も描き直す（その日が無い・描けない時は閉じる）
+function calResheet_() {
+  if (!selectedDay) return;
+  const dn = Number(selectedDay.day);
+  try { if (!openDayDetail(dn)) closeSheet(); } catch (e) { closeSheet(); }
 }
 
 function changeMonth(delta) {
   curMonth += delta;
   if (curMonth > 12) { curMonth = 1;  curYear++; }
   if (curMonth < 1)  { curMonth = 12; curYear--; }
-  if (userId) loadCalendar();
+  loadCalendar();
 }
 
 function goToday() {
   curYear  = new Date().getFullYear();
   curMonth = new Date().getMonth() + 1;
-  if (userId) loadCalendar();
+  loadCalendar();
 }
 
 // ============================================================
@@ -517,15 +697,15 @@ function buildDayCell(d) {
   const todayCls  = d.isToday   ? ' is-today'    : '';
   const sunCls    = d.dayOfWeek === 0 ? ' is-sunday'  : '';
   const satCls    = d.dayOfWeek === 6 ? ' is-saturday' : '';
-  const statusCls = ' status-' + d.status;
+  const statusCls = ' status-' + tcEsc_(d.status);
 
   let timeInfo = '';
   if (d.attendance && d.attendance.clockIn) {
-    timeInfo += `<div class="day-time" style="color:#2E7D32">▶${d.attendance.clockIn}</div>`;
+    timeInfo += `<div class="day-time" style="color:#2E7D32">▶${tcEsc_(d.attendance.clockIn)}</div>`;
   }
 
-  return `<div class="day-cell${todayCls}${sunCls}${satCls}${statusCls}" onclick="openDayDetail(${d.day})">
-    <div class="day-num">${d.day}</div>
+  return `<div class="day-cell${todayCls}${sunCls}${satCls}${statusCls}" onclick="openDayDetail(${Number(d.day)})">
+    <div class="day-num">${Number(d.day)}</div>
     ${timeInfo}
   </div>`;
 }
@@ -534,8 +714,8 @@ function buildDayCell(d) {
 // 日付詳細シート
 // ============================================================
 function openDayDetail(day) {
-  const d = calData.days.find(x => x.day === day);
-  if (!d) return;
+  const d = calData && calData.days.find(x => Number(x.day) === day);
+  if (!d) return false;
   selectedDay = d;
 
   const MONTHS_JP = ['1','2','3','4','5','6','7','8','9','10','11','12'];
@@ -544,9 +724,9 @@ function openDayDetail(day) {
     curYear + '年' + MONTHS_JP[curMonth - 1] + '月' + d.day + '日（' + weekDayJP + '）';
 
   const statusLabel = STATUS_LABEL[d.status] || d.status;
-  const chipCls = 'chip-' + d.status.replace('_', '-');
+  const chipCls = 'chip-' + String(d.status).replace('_', '-');
 
-  let html = `<span class="status-chip ${chipCls}">${statusLabel}</span>`;
+  let html = `<span class="status-chip ${tcEsc_(chipCls)}">${tcEsc_(statusLabel)}</span>`;
   // 半休（午前/午後）の補足。打刻があってもバッジで表示
   if (d.leave === '午前' || d.leave === '午後') {
     html += `<span class="status-chip chip-leave" style="margin-left:6px;">${d.leave}半休（${d.leave==='午前'?'10:00-14:00':'14:00-18:00'}）</span>`;
@@ -565,9 +745,9 @@ function openDayDetail(day) {
     html += `
       <div class="sheet-section">
         <div class="sheet-section-title">打刻記録</div>
-        <div class="info-row"><span>出勤</span><span class="val">${d.attendance.clockIn  || '—'}</span></div>
-        <div class="info-row"><span>退勤</span><span class="val">${d.attendance.clockOut || '—'}</span></div>
-        <div class="info-row"><span>勤務時間</span><span class="val">${d.attendance.hours ? d.attendance.hours + 'h' : '—'}</span></div>
+        <div class="info-row"><span>出勤</span><span class="val">${tcEsc_(d.attendance.clockIn  || '—')}</span></div>
+        <div class="info-row"><span>退勤</span><span class="val">${tcEsc_(d.attendance.clockOut || '—')}</span></div>
+        <div class="info-row"><span>勤務時間</span><span class="val">${d.attendance.hours ? tcEsc_(d.attendance.hours) + 'h' : '—'}</span></div>
       </div>`;
   }
 
@@ -585,6 +765,7 @@ function openDayDetail(day) {
   document.getElementById('sheetContent').innerHTML = html;
   document.getElementById('overlay').classList.add('show');
   document.getElementById('bottomSheet').classList.add('show');
+  return true;
 }
 
 function closeSheet() {
@@ -596,16 +777,15 @@ function closeSheet() {
 // ============================================================
 // 給与カード（パート本人のみ・常に「今月」を表示）
 // ============================================================
+let paySeq = 0;   // 給与カードの読み込みの連番（重なった時、古い返事を出さない）
 async function loadMyPay() {
+  const my = ++paySeq;
   const nowY = new Date().getFullYear();
   const nowM = new Date().getMonth() + 1;
   const box = document.getElementById('payCard');
   try {
-    const res = await fetch(GAS_URL, {
-      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: gasBody_({ type: 'get_my_payroll', userId, year: nowY, month: nowM })
-    });
-    const d = await res.json();
+    const d = await tcPost_({ type: 'get_my_payroll', userId, year: nowY, month: nowM });
+    if (my !== paySeq) return;
     // パート以外／時給未設定／取得失敗はカード非表示
     if (!d.success || !d.isPart || !d.payroll) { box.innerHTML = ''; myPay = null; return; }
     const p = d.payroll;
@@ -626,12 +806,12 @@ async function loadMyPay() {
       const pct = Math.min(100, Math.round(p.currentPay / p.monthlyTarget * 100));
       let status;
       if (p.goalAchieved)      status = '🎉 <b>目標達成！</b>';
-      else if (p.daysToGoal)   status = `あと <b>${p.daysToGoal}日</b> 出れば達成予定` + (p.goalWillAchieve ? '（このままなら達成見込み）' : '');
+      else if (p.daysToGoal)   status = `あと <b>${tcEsc_(p.daysToGoal)}日</b> 出れば達成予定` + (p.goalWillAchieve ? '（このままなら達成見込み）' : '');
       else                     status = '—';
       goalHtml = `
         <div class="pc-goal">
           <div class="pc-goal-head">
-            <span>🎯 今月の目標 ¥${p.monthlyTarget.toLocaleString('ja-JP')}（${pct}%）</span>
+            <span>🎯 今月の目標 ${yen(p.monthlyTarget)}（${pct}%）</span>
             <span class="edit" onclick="pcEditTarget()">変更</span>
           </div>
           <div class="pc-bar"><div class="pc-bar-fill" style="width:${pct}%;${p.goalAchieved ? 'background:#2E7D32;' : ''}"></div></div>
@@ -651,7 +831,7 @@ async function loadMyPay() {
         </div>
         ${netHtml}
         ${goalHtml}
-        <div class="pc-sub">勤務 ${p.totalHours}h ・ 出勤${p.workedDays}日<br><b style="color:#E65100;">※金額はすべて“あくまで目安”です。</b>見込は予定通り出た場合の概算、手取りも概算のため、実際の支給額とは異なる場合があります。</div>
+        <div class="pc-sub">勤務 ${tcEsc_(p.totalHours)}h ・ 出勤${tcEsc_(p.workedDays)}日<br><b style="color:#E65100;">※金額はすべて“あくまで目安”です。</b>見込は予定通り出た場合の概算、手取りも概算のため、実際の支給額とは異なる場合があります。</div>
       </div>`;
   } catch (e) {
     box.innerHTML = ''; // 給与カードは失敗しても本体に影響させない
@@ -665,7 +845,7 @@ function pcEditTarget() {
   const cur = (myPay && myPay.monthlyTarget) ? myPay.monthlyTarget : '';
   box.innerHTML = `
     <div class="pc-target-editor">
-      <input type="number" id="pcTargetInput" min="0" step="1000" inputmode="numeric" placeholder="例：150000" value="${cur}">
+      <input type="number" id="pcTargetInput" min="0" step="1000" inputmode="numeric" placeholder="例：150000" value="${tcEsc_(cur)}">
       <button class="pc-btn save" onclick="pcSaveTarget()">保存</button>
       <button class="pc-btn cancel" onclick="loadMyPay()">やめる</button>
     </div>`;
@@ -679,11 +859,7 @@ async function pcSaveTarget() {
   if (!el) return;
   const v = Math.max(0, Number(el.value) || 0);
   try {
-    const res = await fetch(GAS_URL, {
-      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: gasBody_({ type: 'set_my_target', userId, amount: v })
-    });
-    const d = await res.json();
+    const d = await tcPost_({ type: 'set_my_target', userId, amount: v });
     if (d.success) { loadMyPay(); }
     else { alert('保存に失敗しました：' + (d.message || '')); }
   } catch (e) {
@@ -696,14 +872,15 @@ async function pcSaveTarget() {
 // ============================================================
 (async () => {
   try {
-    await liff.init({ liffId: LIFF_ID });
-    if (!liff.isLoggedIn()) { liff.login(); return; }
-    const profile = await liff.getProfile();
-    userId = profile.userId;
-    await loadCalendar();
+    document.getElementById('monthLabel').textContent = curYear + '年 ' + curMonth + '月';
+    if (!await tcBoot_()) return;   // ここまでは枠と「読み込み中」だけ
+    const c = tcLoad_();
+    calStore = (c && c.d.months) || {};
+    await loadCalendar();           // 同じ人の控えがあれば、GAS の返事を待たずに先に出る
     loadMyPay();
   } catch (e) {
     console.error('LIFF init error:', e);
+    calSeq++; tcNote_('');
     document.getElementById('pinOverlay').style.display = 'flex';
     document.getElementById('pinError').textContent = 'LINEアプリ内から開いてください。';
   }
