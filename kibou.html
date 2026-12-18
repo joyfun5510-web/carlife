@@ -331,8 +331,8 @@ function render() {
   const dim = data.daysInMonth;
   const first = new Date(year, month-1, 1).getDay();
   const confMap = new Map((data.confirmed || []).map(x => [x.d, x.h || '全休']));
-  const confDays = (typeof data.confirmedDays === 'number') ? data.confirmedDays
-                 : (data.confirmed || []).reduce((s,x) => s + (isCH(x.d) ? 0 : HW(x.h)), 0);
+  // 確定の日数は日付ごとに1回だけ数える（同じ日の行が2つあっても1日・2026-12-18）
+  let confDays = 0; confMap.forEach((h, ds2) => { if (!isCH(ds2)) confDays += HW(h); });
   const n = new Date();
   const todayStr = n.getFullYear()+'/'+String(n.getMonth()+1).padStart(2,'0')+'/'+String(n.getDate()).padStart(2,'0');
   let html = DOW.map((d,i)=>`<div class="dow ${i===0?'sun':i===6?'sat':''}">${d}</div>`).join('');
@@ -364,7 +364,8 @@ function render() {
   let selDays = 0; sel.forEach((h, ds) => { if (!isCH(ds)) selDays += HW(h); });
   let cancelDays = 0; cancelSel.forEach(ds2 => { if (!isCH(ds2)) cancelDays += HW(confMap.get(ds2)); });
   const total = confDays - cancelDays + selDays;  // 確定−出勤に戻す＋希望 の消費日数で上限判定
-  const over = total > data.limit;
+  // 上限を超えていても、確定より増えない申請（出勤に戻す・入れ替え）は送れる（2026-12-18）
+  const over = total > data.limit && selDays - cancelDays > 0;
   c.textContent = '公休 確定' + confDays + (cancelDays ? '−戻す' + cancelDays : '') + '＋希望' + selDays + ' ／ 上限' + data.limit + '日';
   c.className = 'count' + (over ? ' over' : '');
   document.getElementById('submitBtn').disabled = over || locked || sending;
