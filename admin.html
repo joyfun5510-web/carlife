@@ -440,7 +440,7 @@
         ・日をタップで切替（青＝出勤予定／灰＝公休／点線＝半休／紫枠＝本人の休み希望／橙枠「戻」＝本人が出勤に戻したい日／<b>緑「有」＝承認済み有給（タップ不可・公休とは別枠）</b>）<br>
         ・タップごとに 出勤 → 全休 → 午前半休(前) → 午後半休(後) → 出勤 と循環。半休は0.5日。<br>
         ・「希望を反映」で本人の希望（休み追加・出勤に戻す）をまとめて取り込み→修正→「確定保存」<br>
-        ・上限：正社員 月6日（1月は4日・12月は5日）／正社員（サポート）月8日（5月は12日・8月は13日）／パート 最大15日。「店」＝店休（12/30〜1/3・毎年固定）は全員休みで、公休には数えません（タップ不可）。
+        ・上限：正社員 月6日（1月は4日・12月は5日）／正社員（休8日）月8日（5月は12日・8月は13日）／パート 最大15日。「店」＝店休（12/30〜1/3・毎年固定）は全員休みで、公休には数えません（タップ不可）。
       </div>
     </div>
   </div>
@@ -546,7 +546,7 @@
           <label style="font-size:13px;color:#555;">雇用形態</label>
           <select id="neType" class="k-select">
             <option value="正社員">正社員</option>
-            <option value="正社員（サポート）">正社員（サポート）</option>
+            <option value="正社員（休8日）">正社員（休8日）</option>
             <option value="パート">パート</option>
           </select>
         </div>
@@ -1253,7 +1253,7 @@ function renderEmpSettings() {
       <label style="font-size:12px;color:#777;">雇用形態</label>
       <select id="et_${tcEsc_(e.id)}" data-et="${tcEsc_(e.id)}" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px;">
         <option value="正社員" ${e.empType==='正社員'?'selected':''}>正社員</option>
-        <option value="正社員（サポート）" ${e.empType==='正社員（サポート）'?'selected':''}>正社員（サポート）</option>
+        <option value="正社員（休8日）" ${e.empType==='正社員（休8日）'?'selected':''}>正社員（休8日）</option>
         <option value="パート" ${e.empType==='パート'?'selected':''}>パート</option>
       </select>
       ${wageBlock}
